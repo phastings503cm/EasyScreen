@@ -20,7 +20,6 @@ struct EditorToolbar: View {
 
     private static let swatches: [NSColor] = [
         NSColor(srgbRed: 1.00, green: 0.23, blue: 0.19, alpha: 1), // red
-        NSColor(srgbRed: 1.00, green: 0.58, blue: 0.00, alpha: 1), // orange
         NSColor(srgbRed: 1.00, green: 0.80, blue: 0.00, alpha: 1), // yellow
         NSColor(srgbRed: 0.20, green: 0.78, blue: 0.35, alpha: 1), // green
         NSColor(srgbRed: 0.00, green: 0.48, blue: 1.00, alpha: 1), // blue
@@ -33,8 +32,10 @@ struct EditorToolbar: View {
         HStack(spacing: 10) {
             toolPicker
             divider
-            colorRow
-            divider
+            if !model.showsObfuscationControls && !model.showsTextEditHint {
+                colorRow
+                divider
+            }
             styleControls
             Spacer(minLength: 6)
             historyButtons
@@ -58,7 +59,7 @@ struct EditorToolbar: View {
                 } label: {
                     Image(systemName: tool.symbol)
                         .font(.system(size: 14, weight: .medium))
-                        .frame(width: 30, height: 26)
+                        .frame(width: 28, height: 26)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(ToolButtonStyle(isSelected: model.tool == tool))
@@ -99,29 +100,47 @@ struct EditorToolbar: View {
 
     @ViewBuilder
     private var styleControls: some View {
-        if model.showsTextControls {
+        if model.showsObfuscationControls {
+            obfuscationControls
+        } else if model.showsTextEditHint {
+            textEditHint
+        } else if model.showsTextControls {
             HStack(spacing: 6) {
                 Image(systemName: "textformat.size").foregroundStyle(.secondary)
                 Slider(value: Binding(get: { Double(model.fontSize) }, set: { model.fontSize = CGFloat($0.rounded()) }),
-                       in: 10...120)
-                    .frame(width: 90)
+                       in: 6...120)
+                    .frame(width: 80)
                 Text("\(Int(model.fontSize))")
                     .monospacedDigit()
-                    .frame(width: 26, alignment: .leading)
+                    .frame(width: 24, alignment: .leading)
                     .foregroundStyle(.secondary)
-                Toggle(isOn: $model.textBackground) {
-                    Label("Background", systemImage: model.textBackground ? "character.textbox" : "character")
+                Toggle(isOn: $model.textBold) {
+                    Image(systemName: "bold")
                 }
                 .toggleStyle(.button)
-                .labelStyle(.titleAndIcon)
-                .help("Draw the text on a solid label, or as plain outlined text")
-                ColorPicker("", selection: Binding(
-                    get: { Color(nsColor: model.textBackgroundColor) },
-                    set: { model.textBackgroundColor = NSColor($0) }
-                ), supportsOpacity: true)
-                .labelsHidden()
-                .disabled(!model.textBackground)
-                .help("Label background color")
+                .help("Bold")
+                if model.selectionReplacesText {
+                    ColorPicker("", selection: Binding(
+                        get: { Color(nsColor: model.textBackgroundColor) },
+                        set: { model.textBackgroundColor = NSColor($0) }
+                    ), supportsOpacity: false)
+                    .labelsHidden()
+                    .help("Color painted over the original text")
+                } else {
+                    Toggle(isOn: $model.textBackground) {
+                        Label("Background", systemImage: model.textBackground ? "character.textbox" : "character")
+                    }
+                    .toggleStyle(.button)
+                    .labelStyle(.titleAndIcon)
+                    .help("Draw the text on a solid label, or as plain outlined text")
+                    ColorPicker("", selection: Binding(
+                        get: { Color(nsColor: model.textBackgroundColor) },
+                        set: { model.textBackgroundColor = NSColor($0) }
+                    ), supportsOpacity: true)
+                    .labelsHidden()
+                    .disabled(!model.textBackground)
+                    .help("Label background color")
+                }
             }
         } else {
             HStack(spacing: 6) {
@@ -136,6 +155,47 @@ struct EditorToolbar: View {
             }
             .help("Line thickness")
         }
+    }
+
+    private var obfuscationControls: some View {
+        HStack(spacing: 8) {
+            Picker("", selection: $model.obfuscationStyle) {
+                ForEach(ObfuscationStyle.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 200)
+            .help("How the selected area is hidden")
+            if model.obfuscationStyle != .redact {
+                Image(systemName: "dial.medium").foregroundStyle(.secondary)
+                Slider(value: Binding(get: { Double(model.obfuscationStrength) },
+                                      set: { model.obfuscationStrength = CGFloat($0.rounded()) }),
+                       in: Double(Obfuscation.strengthRange.lowerBound)...Double(Obfuscation.strengthRange.upperBound))
+                    .frame(width: 90)
+                Text("\(Int(model.obfuscationStrength))")
+                    .monospacedDigit()
+                    .frame(width: 22, alignment: .leading)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .help("Higher values hide more, and are harder to recover")
+    }
+
+    @ViewBuilder
+    private var textEditHint: some View {
+        HStack(spacing: 6) {
+            switch model.textRecognitionState {
+            case .idle, .running:
+                ProgressView().controlSize(.small)
+                Text("Finding text…").foregroundStyle(.secondary)
+            case .done where model.recognizedLines.isEmpty:
+                Image(systemName: "text.magnifyingglass").foregroundStyle(.secondary)
+                Text("No text found in this screenshot").foregroundStyle(.secondary)
+            case .done:
+                Text("Click a word to change it, or drag across several").foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(1)
     }
 
     private var historyButtons: some View {

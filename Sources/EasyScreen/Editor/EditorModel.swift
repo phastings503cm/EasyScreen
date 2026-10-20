@@ -7,6 +7,8 @@ final class EditorModel: ObservableObject {
     let image: CGImage
     let scale: CGFloat
     let captureDate: Date
+    /// Source pixels + obfuscation cache, shared by the canvas and the exporter.
+    let renderContext: AnnotationRenderContext
     /// The file this screenshot lives in (auto-saved or saved from the editor).
     @Published var fileURL: URL?
 
@@ -20,7 +22,11 @@ final class EditorModel: ObservableObject {
         didSet { if selectedID != oldValue { syncStyleFromSelection() } }
     }
     @Published var tool: EditorTool = .rectangle {
-        didSet { if tool != oldValue && tool != .select { selectedID = nil } }
+        didSet {
+            guard tool != oldValue else { return }
+            if tool != .select { selectedID = nil }
+            if tool == .editText { ensureTextRecognition() }
+        }
     }
 
     // Style: changing any of these also restyles the selected annotation.
@@ -31,6 +37,13 @@ final class EditorModel: ObservableObject {
     @Published var textBackgroundColor: NSColor {
         didSet { styleChanged(.textBackgroundColor) }
     }
+    @Published var textBold: Bool { didSet { styleChanged(.textBold) } }
+    @Published var obfuscationStyle: ObfuscationStyle { didSet { styleChanged(.obfuscationStyle) } }
+    @Published var obfuscationStrength: CGFloat { didSet { styleChanged(.obfuscationStrength) } }
+
+    /// Text found in the screenshot (for the Edit Text tool), computed on demand.
+    @Published private(set) var recognizedLines: [RecognizedLine] = []
+    @Published private(set) var textRecognitionState: TextRecognitionState = .idle
 
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
@@ -52,12 +65,16 @@ final class EditorModel: ObservableObject {
         self.image = capture.image
         self.scale = capture.scale
         self.captureDate = capture.date
+        self.renderContext = AnnotationRenderContext(image: capture.image, scale: capture.scale)
         self.preferences = preferences
         self.color = preferences.editorColor
         self.lineWidth = CGFloat(preferences.editorLineWidth)
         self.fontSize = CGFloat(preferences.editorFontSize)
         self.textBackground = preferences.editorTextBackground
         self.textBackgroundColor = preferences.editorTextBackgroundColor
+        self.textBold = preferences.editorTextBold
+        self.obfuscationStyle = preferences.editorObfuscationStyle
+        self.obfuscationStrength = CGFloat(preferences.editorObfuscationStrength)
     }
 
     var selected: Annotation? {
@@ -69,6 +86,37 @@ final class EditorModel: ObservableObject {
     var showsTextControls: Bool {
         if let selected { return selected.isText }
         return tool == .text
+    }
+
+    var showsObfuscationControls: Bool {
+        if let selected { if case .obfuscate = selected.kind { return true } else { return false } }
+        return tool == .obfuscate
+    }
+
+    /// Edit Text is active and nothing is selected: show help instead of style controls.
+    var showsTextEditHint: Bool {
+        selected == nil && tool == .editText
+    }
+
+    /// The selection replaces text that was in the screenshot.
+    var selectionReplacesText: Bool {
+        selected?.textBox?.replacing != nil
+    }
+
+    // MARK: Text recognition
+
+    func ensureTextRecognition() {
+        guard textRecognitionState == .idle else { return }
+        textRecognitionState = .running
+        let image = self.image, size = canvasSize
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let lines = TextRecognizer.recognize(in: image, canvasSize: size)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.recognizedLines = lines
+                self.textRecognitionState = .done
+            }
+        }
     }
 
     // MARK: Mutation
@@ -158,7 +206,8 @@ final class EditorModel: ObservableObject {
     // MARK: Style
 
     private enum StyleProperty: String {
-        case color, lineWidth, fontSize, textBackground, textBackgroundColor
+        case color, lineWidth, fontSize, textBackground, textBackgroundColor, textBold
+        case obfuscationStyle, obfuscationStrength
     }
 
     private func styleChanged(_ property: StyleProperty) {
@@ -169,16 +218,26 @@ final class EditorModel: ObservableObject {
         var updated = selected
         switch property {
         case .color:
+            if case .obfuscate = selected.kind { return }
             updated.color = color
         case .lineWidth:
-            guard !selected.isText else { return }
-            updated.lineWidth = lineWidth
-        case .fontSize, .textBackground, .textBackgroundColor:
+            switch selected.kind {
+            case .text, .obfuscate: return
+            default: updated.lineWidth = lineWidth
+            }
+        case .fontSize, .textBackground, .textBackgroundColor, .textBold:
             guard var box = selected.textBox else { return }
             box.fontSize = fontSize
-            box.hasBackground = textBackground
+            box.isBold = textBold
             box.backgroundColor = textBackgroundColor
+            // Replacement text always keeps its cover; only labels toggle.
+            if box.replacing == nil { box.hasBackground = textBackground }
             updated.kind = .text(box)
+        case .obfuscationStyle, .obfuscationStrength:
+            guard case .obfuscate(var o) = selected.kind else { return }
+            o.style = obfuscationStyle
+            o.strength = obfuscationStrength
+            updated.kind = .obfuscate(o)
         }
         guard updated != selected, let index = annotations.firstIndex(where: { $0.id == selected.id }) else { return }
 
@@ -203,6 +262,9 @@ final class EditorModel: ObservableObject {
         preferences.editorFontSize = Double(fontSize)
         preferences.editorTextBackground = textBackground
         preferences.editorTextBackgroundColor = textBackgroundColor
+        preferences.editorTextBold = textBold
+        preferences.editorObfuscationStyle = obfuscationStyle
+        preferences.editorObfuscationStrength = Double(obfuscationStrength)
     }
 
     /// Mirrors the selected annotation's style in the toolbar.
@@ -210,12 +272,17 @@ final class EditorModel: ObservableObject {
         guard let selected else { return }
         isSyncingStyle = true
         defer { isSyncingStyle = false }
-        color = selected.color
         if let box = selected.textBox {
+            color = selected.color
             fontSize = box.fontSize
-            textBackground = box.hasBackground
+            textBold = box.isBold
+            if box.replacing == nil { textBackground = box.hasBackground }
             textBackgroundColor = box.backgroundColor
+        } else if case .obfuscate(let o) = selected.kind {
+            obfuscationStyle = o.style
+            obfuscationStrength = o.strength
         } else {
+            color = selected.color
             lineWidth = selected.lineWidth
         }
     }
@@ -225,9 +292,15 @@ final class EditorModel: ObservableObject {
         Annotation(kind: kind, color: color, lineWidth: lineWidth)
     }
 
+    func makeObfuscation(at origin: CGPoint) -> Annotation {
+        Annotation(kind: .obfuscate(Obfuscation(rect: CGRect(origin: origin, size: .zero), style: obfuscationStyle,
+                                                strength: obfuscationStrength)),
+                   color: color, lineWidth: 0)
+    }
+
     func makeTextBox(at origin: CGPoint) -> Annotation.TextBox {
         Annotation.TextBox(origin: origin, string: "", fontSize: fontSize, hasBackground: textBackground,
-                           backgroundColor: textBackgroundColor)
+                           backgroundColor: textBackgroundColor, isBold: textBold)
     }
 
     // MARK: Rendering
@@ -255,7 +328,7 @@ final class EditorModel: ObservableObject {
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = nsContext
         for annotation in annotations {
-            AnnotationRenderer.draw(annotation)
+            AnnotationRenderer.draw(annotation, context: renderContext)
         }
         NSGraphicsContext.restoreGraphicsState()
         return ctx.makeImage()

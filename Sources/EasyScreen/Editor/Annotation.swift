@@ -1,7 +1,7 @@
 import AppKit
 
 enum EditorTool: String, CaseIterable, Identifiable {
-    case select, rectangle, ellipse, arrow, text
+    case select, rectangle, ellipse, arrow, text, obfuscate, editText
 
     var id: String { rawValue }
 
@@ -12,6 +12,8 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .ellipse: return "Circle"
         case .arrow: return "Arrow"
         case .text: return "Text"
+        case .obfuscate: return "Obfuscate"
+        case .editText: return "Edit Text"
         }
     }
 
@@ -22,6 +24,8 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .ellipse: return "circle"
         case .arrow: return "arrow.up.right"
         case .text: return "textformat"
+        case .obfuscate: return "squareshape.split.3x3"
+        case .editText: return "character.cursor.ibeam"
         }
     }
 
@@ -32,6 +36,8 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .ellipse: return "o"
         case .arrow: return "a"
         case .text: return "t"
+        case .obfuscate: return "b"
+        case .editText: return "e"
         }
     }
 }
@@ -46,6 +52,11 @@ struct Annotation: Identifiable, Equatable {
         var fontSize: CGFloat
         var hasBackground: Bool
         var backgroundColor: NSColor
+        var isBold: Bool = true
+        /// Set when this text replaces text that is already in the screenshot:
+        /// that region is covered with `backgroundColor` and the new text is
+        /// drawn on top. Moving the text leaves the cover where it is.
+        var replacing: CGRect? = nil
     }
 
     enum Kind: Equatable {
@@ -53,6 +64,7 @@ struct Annotation: Identifiable, Equatable {
         case ellipse(CGRect)
         case arrow(from: CGPoint, to: CGPoint)
         case text(TextBox)
+        case obfuscate(Obfuscation)
     }
 
     let id: UUID
@@ -88,6 +100,8 @@ struct Annotation: Identifiable, Equatable {
                 .insetBy(dx: -head / 2, dy: -head / 2)
         case .text(let box):
             return AnnotationRenderer.textFrame(for: box)
+        case .obfuscate(let o):
+            return o.rect.standardized
         }
     }
 
@@ -101,11 +115,21 @@ struct Annotation: Identifiable, Equatable {
         case .text(var box):
             box.origin = CGPoint(x: box.origin.x + dx, y: box.origin.y + dy)
             copy.kind = .text(box)
+        case .obfuscate(var o):
+            o.rect = o.rect.offsetBy(dx: dx, dy: dy)
+            copy.kind = .obfuscate(o)
         }
         return copy
     }
 
     // MARK: Hit testing
+
+    private static func rectangleHit(_ r: CGRect, _ p: CGPoint, reach: CGFloat, includeInterior: Bool) -> Bool {
+        let outer = r.insetBy(dx: -reach, dy: -reach)
+        if includeInterior { return outer.contains(p) }
+        let inner = r.insetBy(dx: reach, dy: reach)
+        return outer.contains(p) && (inner.isEmpty || !inner.contains(p))
+    }
 
     /// - Parameters:
     ///   - tolerance: grab distance in image points.
@@ -114,11 +138,9 @@ struct Annotation: Identifiable, Equatable {
         let reach = tolerance + lineWidth / 2
         switch kind {
         case .rectangle(let raw):
-            let r = raw.standardized
-            if includeInterior, r.insetBy(dx: -reach, dy: -reach).contains(p) { return true }
-            let outer = r.insetBy(dx: -reach, dy: -reach)
-            let inner = r.insetBy(dx: reach, dy: reach)
-            return outer.contains(p) && (inner.isEmpty || !inner.contains(p))
+            return Self.rectangleHit(raw.standardized, p, reach: reach, includeInterior: includeInterior)
+        case .obfuscate(let o):
+            return Self.rectangleHit(o.rect.standardized, p, reach: reach, includeInterior: includeInterior)
         case .ellipse(let raw):
             let r = raw.standardized
             let rx = max(r.width / 2, 0.5), ry = max(r.height / 2, 0.5)
@@ -165,8 +187,8 @@ enum Geometry {
 /// Draws annotations into the current (flipped) `NSGraphicsContext`. Used both
 /// by the on-screen canvas and when rendering the final image.
 enum AnnotationRenderer {
-    static func font(size: CGFloat) -> NSFont {
-        .systemFont(ofSize: size, weight: .bold)
+    static func font(size: CGFloat, bold: Bool = true) -> NSFont {
+        .systemFont(ofSize: size, weight: bold ? .bold : .regular)
     }
 
     static func textPadding(fontSize: CGFloat) -> CGSize {
@@ -181,8 +203,8 @@ enum AnnotationRenderer {
         max(lineWidth * 3.6, 14)
     }
 
-    static func textAttributes(fontSize: CGFloat, color: NSColor) -> [NSAttributedString.Key: Any] {
-        [.font: font(size: fontSize), .foregroundColor: color]
+    static func textAttributes(fontSize: CGFloat, color: NSColor, bold: Bool = true) -> [NSAttributedString.Key: Any] {
+        [.font: font(size: fontSize, bold: bold), .foregroundColor: color]
     }
 
     /// Size of the text itself (without padding). Empty strings still get one
@@ -191,7 +213,7 @@ enum AnnotationRenderer {
         let measured = box.string.isEmpty ? "W" : box.string
         // A trailing newline doesn't count towards the bounding rect; pad it.
         let string = measured.hasSuffix("\n") ? measured + " " : measured
-        let attributed = NSAttributedString(string: string, attributes: textAttributes(fontSize: box.fontSize, color: .black))
+        let attributed = NSAttributedString(string: string, attributes: textAttributes(fontSize: box.fontSize, color: .black, bold: box.isBold))
         let rect = attributed.boundingRect(with: CGSize(width: 100_000, height: 100_000),
                                            options: [.usesLineFragmentOrigin, .usesFontLeading])
         let width = box.string.isEmpty ? box.fontSize * 0.5 : ceil(rect.width)
@@ -213,7 +235,7 @@ enum AnnotationRenderer {
         return shadow
     }
 
-    static func draw(_ annotation: Annotation) {
+    static func draw(_ annotation: Annotation, context: AnnotationRenderContext) {
         NSGraphicsContext.saveGraphicsState()
         defer { NSGraphicsContext.restoreGraphicsState() }
 
@@ -241,6 +263,9 @@ enum AnnotationRenderer {
 
         case .text(let box):
             drawText(box, color: annotation.color)
+
+        case .obfuscate(let obfuscation):
+            drawObfuscation(obfuscation, context: context)
         }
     }
 
@@ -282,6 +307,22 @@ enum AnnotationRenderer {
         }
     }
 
+    /// The area painted over the original pixels when text replaces existing
+    /// text: the original region (with a little slack for antialiasing) plus
+    /// wherever the new text lands.
+    static func replacementCover(for box: Annotation.TextBox) -> CGRect? {
+        guard let original = box.replacing else { return nil }
+        let pad = textPadding(fontSize: box.fontSize)
+        let textRect = textFrame(for: box).insetBy(dx: pad.width, dy: pad.height)
+        return original.insetBy(dx: -2, dy: -1.5).union(textRect)
+    }
+
+    static func drawReplacementCover(_ box: Annotation.TextBox) {
+        guard let cover = replacementCover(for: box) else { return }
+        box.backgroundColor.setFill()
+        cover.fill()
+    }
+
     static func drawText(_ box: Annotation.TextBox, color: NSColor) {
         let frame = textFrame(for: box)
         let pad = textPadding(fontSize: box.fontSize)
@@ -289,7 +330,9 @@ enum AnnotationRenderer {
         let textRect = frame.insetBy(dx: pad.width, dy: pad.height)
         let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
 
-        if box.hasBackground {
+        if box.replacing != nil {
+            drawReplacementCover(box)
+        } else if box.hasBackground {
             NSGraphicsContext.saveGraphicsState()
             shapeShadow().set()
             let radius = cornerRadius(fontSize: box.fontSize)
@@ -300,14 +343,14 @@ enum AnnotationRenderer {
             // Without a label, a contrasting outline keeps text legible on
             // any background. Stroke first, then fill on top, so only the
             // outer half of the stroke shows.
-            var outline = textAttributes(fontSize: box.fontSize, color: color)
+            var outline = textAttributes(fontSize: box.fontSize, color: color, bold: box.isBold)
             outline[.strokeColor] = outlineColor(for: color)
             outline[.strokeWidth] = 16 // percent of the font size
             NSAttributedString(string: box.string, attributes: outline).draw(with: textRect, options: options)
         }
 
         let attributed = NSAttributedString(string: box.string,
-                                            attributes: textAttributes(fontSize: box.fontSize, color: color))
+                                            attributes: textAttributes(fontSize: box.fontSize, color: color, bold: box.isBold))
         attributed.draw(with: textRect, options: options)
     }
 

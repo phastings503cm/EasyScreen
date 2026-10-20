@@ -46,6 +46,13 @@ final class Preferences: ObservableObject {
     @Published var editorTextBackground: Bool {
         didSet { defaults.set(editorTextBackground, forKey: Keys.editorTextBackground) }
     }
+    @Published var editorTextBold: Bool { didSet { defaults.set(editorTextBold, forKey: Keys.editorTextBold) } }
+    @Published var editorObfuscationStyle: ObfuscationStyle {
+        didSet { defaults.set(editorObfuscationStyle.rawValue, forKey: Keys.editorObfuscationStyle) }
+    }
+    @Published var editorObfuscationStrength: Double {
+        didSet { defaults.set(editorObfuscationStrength, forKey: Keys.editorObfuscationStrength) }
+    }
 
     var hasCompletedFirstLaunch: Bool {
         get { defaults.bool(forKey: Keys.firstLaunchDone) }
@@ -90,6 +97,9 @@ final class Preferences: ObservableObject {
             Keys.editorLineWidth: 4.0,
             Keys.editorFontSize: 24.0,
             Keys.editorTextBackground: true,
+            Keys.editorTextBold: true,
+            Keys.editorObfuscationStyle: ObfuscationStyle.pixelate.rawValue,
+            Keys.editorObfuscationStrength: Double(Obfuscation.defaultStrength),
         ])
 
         openEditor = defaults.bool(forKey: Keys.openEditor)
@@ -107,6 +117,12 @@ final class Preferences: ObservableObject {
         editorLineWidth = defaults.double(forKey: Keys.editorLineWidth)
         editorFontSize = defaults.double(forKey: Keys.editorFontSize)
         editorTextBackground = defaults.bool(forKey: Keys.editorTextBackground)
+        editorTextBold = defaults.bool(forKey: Keys.editorTextBold)
+        editorObfuscationStyle = ObfuscationStyle(rawValue: defaults.string(forKey: Keys.editorObfuscationStyle) ?? "")
+            ?? .pixelate
+        editorObfuscationStrength = min(max(defaults.double(forKey: Keys.editorObfuscationStrength),
+                                            Double(Obfuscation.strengthRange.lowerBound)),
+                                        Double(Obfuscation.strengthRange.upperBound))
         hotkeys = Preferences.loadHotkeys(from: defaults)
     }
 
@@ -185,6 +201,9 @@ final class Preferences: ObservableObject {
         static let editorLineWidth = "editor.lineWidth"
         static let editorFontSize = "editor.fontSize"
         static let editorTextBackground = "editor.textBackground"
+        static let editorTextBold = "editor.textBold"
+        static let editorObfuscationStyle = "editor.obfuscationStyle"
+        static let editorObfuscationStrength = "editor.obfuscationStrength"
         static let firstLaunchDone = "firstLaunchDone"
         static let loginItemConfigured = "loginItemConfigured"
     }

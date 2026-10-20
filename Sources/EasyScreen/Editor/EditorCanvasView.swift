@@ -21,9 +21,19 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case creating(id: UUID, start: CGPoint)
         case moving(id: UUID, last: CGPoint, editOnClick: Bool)
         case resizing(id: UUID, handle: Handle, original: Annotation)
+        case pickingWords
+    }
+
+    /// A word found by text recognition: (line index, word index).
+    private struct WordRef: Equatable {
+        var line: Int
+        var word: Int
     }
 
     private var gesture: Gesture = .none
+    private var hoverWord: WordRef?
+    private var pickStart: WordRef?
+    private var pickCurrent: WordRef?
     private var gestureStartAnnotations: [Annotation] = []
 
     // Inline text editing.
@@ -63,7 +73,51 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     }
 
     override func resetCursorRects() {
-        addCursorRect(visibleRect, cursor: model.tool == .text ? .iBeam : (model.tool == .select ? .arrow : .crosshair))
+        let cursor: NSCursor
+        switch model.tool {
+        case .text, .editText: cursor = .iBeam
+        case .select: cursor = .arrow
+        default: cursor = .crosshair
+        }
+        addCursorRect(visibleRect, cursor: cursor)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.acceptsMouseMovedEvents = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let ref = model.tool == .editText && !isEditingText ? word(at: point(for: event)) : nil
+        if ref != hoverWord {
+            hoverWord = ref
+            needsDisplay = true
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoverWord != nil {
+            hoverWord = nil
+            needsDisplay = true
+        }
+    }
+
+    private func word(at p: CGPoint) -> WordRef? {
+        let slop = 2 / magnification
+        for (lineIndex, line) in model.recognizedLines.enumerated() {
+            guard line.rect.insetBy(dx: -slop - 2, dy: -slop - 2).contains(p) else { continue }
+            for (wordIndex, word) in line.words.enumerated() where word.rect.insetBy(dx: -slop, dy: -slop).contains(p) {
+                return WordRef(line: lineIndex, word: wordIndex)
+            }
+        }
+        return nil
     }
 
     // MARK: Drawing
@@ -72,14 +126,51 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         NSGraphicsContext.current?.imageInterpolation = magnification >= 2 ? .none : .high
         baseImage.draw(in: bounds, from: .zero, operation: .copy, fraction: 1, respectFlipped: true, hints: nil)
 
-        for annotation in model.annotations where annotation.id != editingID {
-            AnnotationRenderer.draw(annotation)
+        for annotation in model.annotations {
+            if annotation.id == editingID {
+                // The live text view draws the text; the cover under it still belongs to the canvas.
+                if let box = annotation.textBox, box.replacing != nil { AnnotationRenderer.drawReplacementCover(box) }
+                continue
+            }
+            AnnotationRenderer.draw(annotation, context: model.renderContext)
         }
+
+        if model.tool == .editText, !isEditingText { drawRecognizedText() }
 
         if let editingID, let textView, model.annotations.contains(where: { $0.id == editingID }) {
             drawDashedOutline(textView.frame.insetBy(dx: -2 / magnification, dy: -2 / magnification))
         } else if let selected = model.selected {
             drawSelectionDecorations(for: selected)
+        }
+    }
+
+    /// Outlines the words the Edit Text tool can pick (never part of the exported image).
+    private func drawRecognizedText() {
+        let unit = 1 / magnification
+        let accent = NSColor.controlAccentColor
+
+        accent.withAlphaComponent(0.4).setStroke()
+        for line in model.recognizedLines {
+            for word in line.words {
+                let path = NSBezierPath(roundedRect: word.rect.insetBy(dx: -1, dy: -1), xRadius: 2, yRadius: 2)
+                path.lineWidth = unit
+                path.stroke()
+            }
+        }
+
+        func highlight(_ rect: CGRect, fill: CGFloat) {
+            let path = NSBezierPath(roundedRect: rect.insetBy(dx: -1.5, dy: -1.5), xRadius: 2, yRadius: 2)
+            accent.withAlphaComponent(fill).setFill()
+            path.fill()
+            path.lineWidth = 1.5 * unit
+            accent.setStroke()
+            path.stroke()
+        }
+        if let start = pickStart, let current = pickCurrent, model.recognizedLines.indices.contains(start.line) {
+            highlight(model.recognizedLines[start.line].rect(from: start.word, to: current.word), fill: 0.25)
+        } else if let hover = hoverWord, model.recognizedLines.indices.contains(hover.line),
+                  model.recognizedLines[hover.line].words.indices.contains(hover.word) {
+            highlight(model.recognizedLines[hover.line].words[hover.word].rect, fill: 0.18)
         }
     }
 
@@ -96,7 +187,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     private func drawSelectionDecorations(for annotation: Annotation) {
         switch annotation.kind {
-        case .text, .ellipse:
+        case .text, .ellipse, .obfuscate:
             drawDashedOutline(annotation.bounds)
         default:
             break
@@ -116,14 +207,20 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     private func handles(for annotation: Annotation) -> [(Handle, CGPoint)] {
         switch annotation.kind {
         case .rectangle(let raw), .ellipse(let raw):
-            let r = raw.standardized
-            return [(.corner(0), CGPoint(x: r.minX, y: r.minY)), (.corner(1), CGPoint(x: r.maxX, y: r.minY)),
-                    (.corner(2), CGPoint(x: r.minX, y: r.maxY)), (.corner(3), CGPoint(x: r.maxX, y: r.maxY))]
+            return Self.cornerHandles(raw)
+        case .obfuscate(let o):
+            return Self.cornerHandles(o.rect)
         case .arrow(let a, let b):
             return [(.arrowStart, a), (.arrowEnd, b)]
         case .text:
             return []
         }
+    }
+
+    private static func cornerHandles(_ raw: CGRect) -> [(Handle, CGPoint)] {
+        let r = raw.standardized
+        return [(.corner(0), CGPoint(x: r.minX, y: r.minY)), (.corner(1), CGPoint(x: r.maxX, y: r.minY)),
+                (.corner(2), CGPoint(x: r.minX, y: r.maxY)), (.corner(3), CGPoint(x: r.maxX, y: r.maxY))]
     }
 
     private func handleHit(_ p: CGPoint) -> (Annotation, Handle)? {
@@ -168,7 +265,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return
         }
 
-        let hit = topmostHit(p, includeInterior: model.tool == .select)
+        let hit = topmostHit(p, includeInterior: model.tool == .select || model.tool == .obfuscate)
 
         if event.clickCount >= 2, let hit, hit.isText {
             model.selectedID = hit.id
@@ -193,18 +290,32 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 beginNewText(at: p)
             }
 
-        case .rectangle, .ellipse, .arrow:
+        case .editText:
+            if let hit {
+                model.selectedID = hit.id
+                gesture = .moving(id: hit.id, last: p, editOnClick: hit.isText)
+            } else if let ref = word(at: p) {
+                model.selectedID = nil
+                pickStart = ref
+                pickCurrent = ref
+                gesture = .pickingWords
+                needsDisplay = true
+            } else {
+                model.selectedID = nil
+            }
+
+        case .rectangle, .ellipse, .arrow, .obfuscate:
             if let hit {
                 model.selectedID = hit.id
                 gesture = .moving(id: hit.id, last: p, editOnClick: false)
             } else {
-                let kind: Annotation.Kind
+                let annotation: Annotation
                 switch model.tool {
-                case .rectangle: kind = .rectangle(CGRect(origin: p, size: .zero))
-                case .ellipse: kind = .ellipse(CGRect(origin: p, size: .zero))
-                default: kind = .arrow(from: p, to: p)
+                case .rectangle: annotation = model.makeAnnotation(.rectangle(CGRect(origin: p, size: .zero)))
+                case .ellipse: annotation = model.makeAnnotation(.ellipse(CGRect(origin: p, size: .zero)))
+                case .obfuscate: annotation = model.makeObfuscation(at: p)
+                default: annotation = model.makeAnnotation(.arrow(from: p, to: p))
                 }
-                let annotation = model.makeAnnotation(kind)
                 model.add(annotation, recordUndo: false)
                 model.selectedID = annotation.id
                 gesture = .creating(id: annotation.id, start: p)
@@ -221,9 +332,18 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .none:
             break
 
+        case .pickingWords:
+            if let ref = word(at: p), ref.line == pickStart?.line, ref != pickCurrent {
+                pickCurrent = ref
+                needsDisplay = true
+            }
+
         case .creating(let id, let start):
             model.update(id) { annotation in
                 switch annotation.kind {
+                case .obfuscate(var o):
+                    o.rect = Geometry.rect(from: start, to: p, square: shift)
+                    annotation.kind = .obfuscate(o)
                 case .rectangle: annotation.kind = .rectangle(Geometry.rect(from: start, to: p, square: shift))
                 case .ellipse: annotation.kind = .ellipse(Geometry.rect(from: start, to: p, square: shift))
                 case .arrow: annotation.kind = .arrow(from: start, to: shift ? Geometry.snap45(from: start, to: p) : p)
@@ -238,12 +358,11 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .resizing(let id, let handle, let original):
             model.update(id) { annotation in
                 switch (original.kind, handle) {
+                case (.obfuscate(var o), .corner(let index)):
+                    o.rect = Self.resized(o.rect, corner: index, to: p, square: shift)
+                    annotation.kind = .obfuscate(o)
                 case (.rectangle(let raw), .corner(let index)), (.ellipse(let raw), .corner(let index)):
-                    let r = raw.standardized
-                    let corners = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
-                                   CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY)]
-                    let anchor = corners[3 - index]
-                    let rect = Geometry.rect(from: anchor, to: p, square: shift)
+                    let rect = Self.resized(raw, corner: index, to: p, square: shift)
                     if case .rectangle = original.kind {
                         annotation.kind = .rectangle(rect)
                     } else {
@@ -260,6 +379,14 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         }
     }
 
+    /// `raw` with the given corner dragged to `p` (the opposite corner stays put).
+    private static func resized(_ raw: CGRect, corner index: Int, to p: CGPoint, square: Bool) -> CGRect {
+        let r = raw.standardized
+        let corners = [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY),
+                       CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY)]
+        return Geometry.rect(from: corners[3 - index], to: p, square: square)
+    }
+
     override func mouseUp(with event: NSEvent) {
         defer {
             gesture = .none
@@ -268,6 +395,9 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         switch gesture {
         case .none:
             break
+
+        case .pickingWords:
+            finishPickingWords()
 
         case .creating(let id, _):
             if let annotation = model.annotations.first(where: { $0.id == id }), isDegenerate(annotation) {
@@ -296,7 +426,27 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return hypot(b.x - a.x, b.y - a.y) < 4
         case .text(let box):
             return box.string.isEmpty
+        case .obfuscate(let o):
+            return o.rect.width < 4 || o.rect.height < 4
         }
+    }
+
+    /// Turns the picked words into an editable replacement and starts typing.
+    private func finishPickingWords() {
+        defer {
+            pickStart = nil
+            pickCurrent = nil
+            needsDisplay = true
+        }
+        guard let start = pickStart, let end = pickCurrent, model.recognizedLines.indices.contains(start.line) else { return }
+        let line = model.recognizedLines[start.line]
+        let annotation = TextEditFactory.makeTextEdit(string: line.text(from: start.word, to: end.word),
+                                                      rect: line.rect(from: start.word, to: end.word),
+                                                      image: model.image, scale: model.scale)
+        editStartAnnotations = model.annotations
+        model.add(annotation, recordUndo: false)
+        model.selectedID = annotation.id
+        startTextView(for: annotation.id, selectAll: true)
     }
 
     // MARK: Keyboard
@@ -376,7 +526,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     // MARK: Text editing
 
     private func beginNewText(at p: CGPoint) {
-        let font = AnnotationRenderer.font(size: model.fontSize)
+        let font = AnnotationRenderer.font(size: model.fontSize, bold: model.textBold)
         let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
         let pad = AnnotationRenderer.textPadding(fontSize: model.fontSize)
         let origin = CGPoint(x: p.x - pad.width, y: p.y - lineHeight / 2 - pad.height)
@@ -394,7 +544,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         startTextView(for: id)
     }
 
-    private func startTextView(for id: UUID) {
+    private func startTextView(for id: UUID, selectAll: Bool = false) {
         guard let annotation = model.annotations.first(where: { $0.id == id }), let box = annotation.textBox else { return }
         editingID = id
         appliedTextStyle = nil
@@ -426,6 +576,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         syncTextViewWithModel()
         window?.makeFirstResponder(tv)
         tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+        if selectAll { tv.selectAll(nil) }
         needsDisplay = true
     }
 
@@ -441,12 +592,12 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return
         }
 
-        let style = "\(annotation.color.hexString)|\(box.fontSize)|\(box.hasBackground)|\(box.backgroundColor.hexString)"
+        let style = "\(annotation.color.hexString)|\(box.fontSize)|\(box.hasBackground)|\(box.backgroundColor.hexString)|\(box.isBold)"
         if style != appliedTextStyle {
             appliedTextStyle = style
-            let attributes = AnnotationRenderer.textAttributes(fontSize: box.fontSize, color: annotation.color)
+            let attributes = AnnotationRenderer.textAttributes(fontSize: box.fontSize, color: annotation.color, bold: box.isBold)
             let pad = AnnotationRenderer.textPadding(fontSize: box.fontSize)
-            tv.font = AnnotationRenderer.font(size: box.fontSize)
+            tv.font = AnnotationRenderer.font(size: box.fontSize, bold: box.isBold)
             tv.textColor = annotation.color
             tv.insertionPointColor = annotation.color
             tv.typingAttributes = attributes
@@ -454,9 +605,11 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 storage.setAttributes(attributes, range: NSRange(location: 0, length: storage.length))
             }
             tv.textContainerInset = NSSize(width: pad.width, height: pad.height)
-            tv.drawsBackground = box.hasBackground
-            tv.backgroundColor = box.hasBackground ? box.backgroundColor : .clear
-            tv.layer?.cornerRadius = box.hasBackground ? AnnotationRenderer.cornerRadius(fontSize: box.fontSize) : 0
+            // Replacement text sits on a cover the canvas already paints.
+            let drawsLabel = box.hasBackground && box.replacing == nil
+            tv.drawsBackground = drawsLabel
+            tv.backgroundColor = drawsLabel ? box.backgroundColor : .clear
+            tv.layer?.cornerRadius = drawsLabel ? AnnotationRenderer.cornerRadius(fontSize: box.fontSize) : 0
         }
 
         var frame = AnnotationRenderer.textFrame(for: box)
@@ -513,7 +666,8 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         guard let id = editingID else { return }
         editingID = nil
         tearDownTextView()
-        if let box = model.annotations.first(where: { $0.id == id })?.textBox,
+        // Blank replacement text is kept: it erases the original.
+        if let box = model.annotations.first(where: { $0.id == id })?.textBox, box.replacing == nil,
            box.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             model.remove(id, recordUndo: false)
         }

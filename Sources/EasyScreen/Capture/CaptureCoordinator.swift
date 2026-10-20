@@ -18,7 +18,8 @@ final class CaptureCoordinator {
         guard !isCapturing else { return }
         isCapturing = true
 
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
             do {
                 let windows = OnScreenWindow.current()

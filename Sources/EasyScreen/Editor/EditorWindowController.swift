@@ -34,7 +34,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
                                   backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed
-        window.minSize = NSSize(width: 820, height: 360)
+        window.minSize = NSSize(width: 960, height: 360)
         super.init(window: window)
         window.delegate = self
 

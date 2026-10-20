@@ -31,7 +31,12 @@
   - Save to a folder (PNG or JPEG, custom filename prefix)
 - **Annotation editor**
   - Rectangles/squares, circles/ellipses, arrows, and text — **with or without a background label**
-  - Colour swatches + full colour picker, line thickness, font size
+  - **Obfuscate** passwords, emails, faces or anything else: **pixelate**, **blur** or cover with a **solid** block. The effect is
+    computed from the original pixels, so nothing underneath survives in the saved or copied image
+  - **Edit Text**: EasyScreen finds the text in your screenshot (using Apple's on-device Vision framework). Click a word, or drag across
+    several, and retype it — the original is painted over with the sampled background and the new text is set in a matching size,
+    weight and colour
+  - Colour swatches + full colour picker, line thickness, font size, bold
   - Select, move, resize and delete annotations; full undo/redo; zoom
   - **Copy** (⌘C) or **Save** (⌘S) the annotated image; *Save As…* for anywhere else
 - **Custom keyboard shortcuts** for capture region, capture full screen, and opening settings.
@@ -39,6 +44,10 @@
 - Built natively in Swift with ScreenCaptureKit. No dependencies, no analytics, no network access.
 
 ![Editor](docs/editor.png)
+
+![Obfuscation and text edits](docs/obfuscate.png)
+
+*Email pixelated, name blurred, card number blacked out, and the invoice number and status changed with Edit Text.*
 
 ## Install
 
@@ -79,13 +88,22 @@ Fix it once:
 | Change shortcuts | Settings → *Keyboard shortcuts* → click a shortcut and type a new one (⌫ clears, Esc cancels) |
 | Annotate an existing image | menu bar icon → *Open Image…* |
 
+### Notes on obfuscating and editing text
+
+- Use **Solid** for anything truly sensitive. Pixelate and blur are strong at their default sizes, but light settings on large text
+  can sometimes be reversed; raise the strength slider if in doubt.
+- Edit Text works best on flat backgrounds (UI, documents, code). Over photos or gradients the painted-over patch can show.
+  Text is replaced in place: a longer word overlaps what's next to it rather than pushing it along.
+- The fonts used for replacement text are the system font; EasyScreen can't match custom typefaces exactly.
+
 ### Editor shortcuts
 
 | Key | Tool / action |
 | --- | --- |
-| V · R · O · A · T | Select · Rectangle · Circle · Arrow · Text |
+| V · R · O · A · T · B · E | Select · Rectangle · Circle · Arrow · Text · Obfuscate (**B**lur) · **E**dit Text |
 | Shift while drawing | Square / circle / 45° arrow |
 | Double-click text | Edit it (Return finishes, Shift-Return adds a line) |
+| Edit Text tool | Click a word to change it · drag across words to change several · Delete the text to erase it |
 | ⌫ | Delete selected annotation |
 | Arrow keys (+ Shift) | Nudge selection 1 pt (10 pt) |
 | ⌘Z / ⇧⌘Z | Undo / redo |

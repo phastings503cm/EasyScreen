@@ -97,6 +97,108 @@ final class SnapshotRenderTests: XCTestCase {
         window.close()
     }
 
+    func testRenderEditorFeatures() throws {
+        let size = CGSize(width: 760, height: 380), scale: CGFloat = 2
+        let image = Self.invoiceScreenshot(size: size, scale: scale)
+        let controller = EditorWindowController(capture: CapturedImage(image: image, scale: scale, date: Date()), savedURL: nil)
+        let model = controller.model
+        let window = try XCTUnwrap(controller.window)
+        window.setContentSize(NSSize(width: 1040, height: 520))
+
+        // Find text with the real recognizer.
+        let lines = TextRecognizer.recognize(in: image, canvasSize: size)
+        try XCTSkipIf(lines.isEmpty, "Vision text recognition produced nothing in this environment")
+        func find(_ text: String) throws -> (line: RecognizedLine, index: Int) {
+            for line in lines {
+                let words = line.string.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+                if let i = words.firstIndex(where: { $0.contains(text) }) { return (line, i) }
+            }
+            throw XCTSkip("recognizer did not find \(text)")
+        }
+
+        // 1. Obfuscations: pixelate the email, blur the name, redact the card number.
+        let email = try find("example.com"), card = try find("4242"), name = try find("Jane")
+        func obfuscate(_ r: CGRect, _ style: ObfuscationStyle, _ strength: CGFloat) {
+            model.add(Annotation(kind: .obfuscate(Obfuscation(rect: r.insetBy(dx: -4, dy: -3), style: style, strength: strength)),
+                                 color: .red, lineWidth: 0))
+        }
+        let cardRect = card.line.rect(from: card.index, to: card.line.words.count - 1)
+        obfuscate(email.line.rect(from: email.index, to: email.index), .pixelate, 9)
+        obfuscate(name.line.rect(from: name.index, to: name.index + 1), .blur, 10)
+        obfuscate(cardRect, .redact, 10)
+
+        // 2. Text edits: change the invoice number and the status word.
+        let number = try find("4821"), status = try find("PAID")
+        for (hit, replacement) in [(number, "5190"), (status, "OVERDUE")] {
+            var edit = TextEditFactory.makeTextEdit(string: hit.line.text(from: hit.index, to: hit.index),
+                                                    rect: hit.line.rect(from: hit.index, to: hit.index),
+                                                    image: image, scale: scale)
+            if case .text(var box) = edit.kind { box.string = replacement; edit.kind = .text(box) }
+            model.add(edit)
+        }
+
+        // The flattened export.
+        let rendered = try XCTUnwrap(model.renderImage())
+        let data = try XCTUnwrap(ImageOutput.data(for: rendered, scale: scale, format: .png))
+        try data.write(to: outputDir.appendingPathComponent("features-export.png"))
+
+        // Toolbar states.
+        model.selectedID = nil
+        model.tool = .obfuscate
+        window.contentView?.layoutSubtreeIfNeeded()
+        try save(try XCTUnwrap(window.contentView), name: "features-tool-obfuscate")
+
+        model.tool = .select
+        model.selectedID = model.annotations.last?.id // the "OVERDUE" edit
+        window.contentView?.layoutSubtreeIfNeeded()
+        try save(try XCTUnwrap(window.contentView), name: "features-tool-text-edit-selected")
+
+        model.selectedID = nil
+        model.tool = .editText
+        let finished = expectation(description: "recognition")
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { t in
+            if model.textRecognitionState == .done { t.invalidate(); finished.fulfill() }
+        }
+        wait(for: [finished], timeout: 20)
+        timer.invalidate()
+        window.contentView?.layoutSubtreeIfNeeded()
+        try save(try XCTUnwrap(window.contentView), name: "features-tool-edit-text")
+        model.exportedChangeCount = model.changeCount
+        window.close()
+    }
+
+    /// A made-up invoice with sensitive-looking details.
+    static func invoiceScreenshot(size: CGSize, scale: CGFloat) -> CGImage {
+        let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale),
+                            bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.scaleBy(x: scale, y: scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        NSColor(srgbRed: 0.93, green: 0.94, blue: 0.97, alpha: 1).setFill()
+        CGRect(origin: .zero, size: size).fill()
+        NSColor.white.setFill()
+        NSBezierPath(roundedRect: CGRect(x: 30, y: 30, width: size.width - 60, height: size.height - 60), xRadius: 12, yRadius: 12).fill()
+        NSColor(srgbRed: 0.12, green: 0.2, blue: 0.45, alpha: 1).setFill()
+        NSBezierPath(roundedRect: CGRect(x: 30, y: size.height - 100, width: size.width - 60, height: 70), xRadius: 12, yRadius: 12).fill()
+
+        func draw(_ text: String, at point: CGPoint, size fontSize: CGFloat, weight: NSFont.Weight = .regular, color: NSColor) {
+            (text as NSString).draw(at: point, withAttributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: weight),
+                                                                .foregroundColor: color])
+        }
+        draw("Invoice 4821", at: CGPoint(x: 56, y: size.height - 78), size: 28, weight: .semibold, color: .white)
+        draw("Status: PAID", at: CGPoint(x: size.width - 230, y: size.height - 74), size: 22, weight: .bold,
+             color: NSColor(srgbRed: 0.6, green: 1, blue: 0.7, alpha: 1))
+        let dark = NSColor(white: 0.12, alpha: 1)
+        draw("Customer: Jane Doe", at: CGPoint(x: 56, y: size.height - 160), size: 22, color: dark)
+        draw("Email: jane.doe@example.com", at: CGPoint(x: 56, y: size.height - 205), size: 22, color: dark)
+        draw("Card: 4242 4242 4242 4242", at: CGPoint(x: 56, y: size.height - 250), size: 22, color: dark)
+        draw("Thank you for your business.", at: CGPoint(x: 56, y: size.height - 310), size: 17,
+             color: NSColor(white: 0.4, alpha: 1))
+        NSGraphicsContext.restoreGraphicsState()
+        return ctx.makeImage()!
+    }
+
     func testRenderSettings() throws {
         let suite = "EasyScreenSnapshots-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
