@@ -1,22 +1,54 @@
 import AppKit
+import Combine
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// One editor window for one screenshot.
-final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenuItemValidation {
+/// The editor for one library screenshot: toolbar + zoomable canvas. Hosted
+/// either inside the main EasyScreen window or in its own window.
+///
+/// Annotations are saved to the library automatically (shortly after each
+/// change and whenever the editor goes away), so nothing is lost by leaving.
+final class EditorViewController: NSViewController, NSMenuItemValidation {
     let model: EditorModel
+    let itemID: UUID
     private let canvas: EditorCanvasView
-    private let scrollView: NSScrollView
-    var onClose: ((EditorWindowController) -> Void)?
+    private let scrollView = NSScrollView()
+    private var cancellables = Set<AnyCancellable>()
+    private var persistedChangeCount = 0
+    private let showLibrary: (() -> Void)?
 
-    private static let toolbarHeight: CGFloat = 50
+    /// Called when the title (file name / size) changes.
+    var onTitleChange: (() -> Void)?
 
-    init(capture: CapturedImage, savedURL: URL?) {
-        model = EditorModel(capture: capture)
-        model.fileURL = savedURL
-        canvas = EditorCanvasView(model: model)
+    static let toolbarHeight: CGFloat = 50
 
-        scrollView = NSScrollView()
+    init(item: ScreenshotItem, capture: CapturedImage, annotations: [Annotation], showLibrary: (() -> Void)?) {
+        self.itemID = item.id
+        self.model = EditorModel(capture: capture, annotations: annotations)
+        self.model.fileURL = item.exportURL
+        self.canvas = EditorCanvasView(model: model)
+        self.showLibrary = showLibrary
+        super.init(nibName: nil, bundle: nil)
+
+        // Save edits to the library a moment after they stop.
+        model.$changeCount
+            .dropFirst()
+            .debounce(for: .milliseconds(800), scheduler: RunLoop.main)
+            .sink { [weak self] _ in self?.persist() }
+            .store(in: &cancellables)
+        model.$fileURL
+            .dropFirst()
+            .sink { [weak self] url in
+                guard let self else { return }
+                MainActor.assumeIsolated { ScreenshotLibrary.shared.setExportURL(url, for: self.itemID) }
+                self.onTitleChange?()
+            }
+            .store(in: &cancellables)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func loadView() {
         scrollView.contentView = CenteringClipView()
         scrollView.documentView = canvas
         scrollView.hasVerticalScroller = true
@@ -29,15 +61,6 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         scrollView.backgroundColor = .underPageBackgroundColor
         scrollView.borderType = .noBorder
 
-        let window = EditorWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
-                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
-                                  backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.tabbingMode = .disallowed
-        window.minSize = NSSize(width: 960, height: 360)
-        super.init(window: window)
-        window.delegate = self
-
         let actions = EditorToolbarActions(
             undo: { [weak self] in self?.canvas.undo(nil) },
             redo: { [weak self] in self?.canvas.redo(nil) },
@@ -45,16 +68,16 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             save: { [weak self] in self?.save() },
             saveAs: { [weak self] in self?.saveAs() },
             revealInFinder: { [weak self] in self?.revealInFinder() },
+            showLibrary: showLibrary,
             refocus: { [weak self] in
                 guard let self, !self.canvas.isEditingText else { return }
-                self.window?.makeFirstResponder(self.canvas)
+                self.view.window?.makeFirstResponder(self.canvas)
             }
         )
         let toolbar = NSHostingView(rootView: EditorToolbar(model: model, actions: actions))
         let toolbarBackground = NSVisualEffectView()
         toolbarBackground.material = .titlebar
         toolbarBackground.blendingMode = .withinWindow
-
         let separator = NSBox()
         separator.boxType = .separator
 
@@ -83,46 +106,47 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             scrollView.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
-        window.contentView = content
-        updateTitle()
+        view = content
     }
 
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    var windowTitle: String {
+        if let url = model.fileURL { return url.deletingPathExtension().lastPathComponent }
+        return ImageOutput.baseFilename(prefix: Preferences.shared.filenamePrefix, date: model.captureDate)
+    }
 
-    private func updateTitle() {
-        guard let window else { return }
-        if let url = model.fileURL {
-            window.title = url.deletingPathExtension().lastPathComponent
-            window.representedURL = url
-        } else {
-            window.title = ImageOutput.baseFilename(prefix: Preferences.shared.filenamePrefix, date: model.captureDate)
+    var windowSubtitle: String { "\(model.image.width) × \(model.image.height)" }
+
+    /// Shows the whole screenshot (never enlarged beyond 100%) and focuses the canvas.
+    func fitAndFocus() {
+        view.layoutSubtreeIfNeeded()
+        let available = scrollView.contentView.frame.size
+        let size = model.canvasSize
+        if available.width > 10, available.height > 10 {
+            scrollView.magnification = min(1, available.width / max(size.width, 1), available.height / max(size.height, 1))
         }
-        window.subtitle = "\(model.image.width) × \(model.image.height)"
+        view.window?.makeFirstResponder(canvas)
     }
 
-    /// Sizes the window to fit the screenshot on `screen` and brings it forward.
-    func present(on screen: NSScreen?) {
-        guard let window else { return }
-        let target = screen ?? NSScreen.main ?? NSScreen.screens.first
-        let visible = target?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let titlebar: CGFloat = 52
-        let chromeHeight = Self.toolbarHeight + titlebar
-        let canvasSize = model.canvasSize
-        let maxWidth = visible.width * 0.9
-        let maxHeight = visible.height * 0.9 - chromeHeight
-        let fit = min(1, maxWidth / max(canvasSize.width, 1), maxHeight / max(canvasSize.height, 1))
-        let contentWidth = max(window.minSize.width, canvasSize.width * fit + 2)
-        let contentHeight = max(window.minSize.height - titlebar, canvasSize.height * fit + Self.toolbarHeight + 2)
+    // MARK: Library
 
-        let frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: contentWidth, height: contentHeight))
-        let origin = NSPoint(x: visible.midX - frame.width / 2, y: visible.midY - frame.height / 2)
-        window.setFrame(NSRect(origin: origin, size: frame.size), display: false)
+    /// Writes the current annotations (and a fresh thumbnail) to the library.
+    func persist() {
+        canvas.commitTextEditing()
+        guard model.changeCount != persistedChangeCount else { return }
+        persistedChangeCount = model.changeCount
+        let rendered = model.annotations.isEmpty ? model.image : model.renderImage()
+        MainActor.assumeIsolated {
+            ScreenshotLibrary.shared.saveEdits(for: itemID, annotations: model.annotations, rendered: rendered)
+        }
+    }
 
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
-        window.layoutIfNeeded()
-        scrollView.magnification = fit
-        window.makeFirstResponder(canvas)
+    /// Esc with nothing selected: back to the library, or close this window.
+    @objc func leaveEditor(_ sender: Any?) {
+        if let showLibrary {
+            showLibrary()
+        } else {
+            view.window?.performClose(sender)
+        }
     }
 
     // MARK: Output
@@ -136,7 +160,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         guard let image = model.renderImage() else { return }
         ImageOutput.copyToClipboard(image, scale: model.scale)
         model.exportedChangeCount = model.changeCount
-        ToastHUD.shared.show("Copied to clipboard", symbol: "doc.on.clipboard.fill", on: window?.screen)
+        ToastHUD.shared.show("Copied to clipboard", symbol: "doc.on.clipboard.fill", on: view.window?.screen)
     }
 
     @objc func saveDocument(_ sender: Any?) {
@@ -147,8 +171,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         saveAs()
     }
 
-    /// Saves over the existing file, or into the screenshots folder when the
-    /// capture hasn't been saved yet.
+    /// Saves over the exported file, or into the screenshots folder when the
+    /// screenshot hasn't been saved yet.
     func save() {
         canvas.commitTextEditing()
         guard let image = model.renderImage() else { return }
@@ -162,9 +186,8 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
                                                      format: prefs.imageFormat)
             }
             model.exportedChangeCount = model.changeCount
-            updateTitle()
             ToastHUD.shared.show("Saved \(model.fileURL?.lastPathComponent ?? "")",
-                                 symbol: "square.and.arrow.down.fill", on: window?.screen)
+                                 symbol: "square.and.arrow.down.fill", on: view.window?.screen)
         } catch {
             presentError(error)
         }
@@ -172,7 +195,7 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
 
     func saveAs() {
         canvas.commitTextEditing()
-        guard let window else { return }
+        guard let window = view.window else { return }
         let prefs = Preferences.shared
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png, .jpeg]
@@ -190,7 +213,6 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
                 try ImageOutput.write(image, scale: self.model.scale, to: url, format: ImageOutput.format(for: url))
                 self.model.fileURL = url
                 self.model.exportedChangeCount = self.model.changeCount
-                self.updateTitle()
             } catch {
                 self.presentError(error)
             }
@@ -202,19 +224,15 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
+    @objc func revealInFinderAction(_ sender: Any?) {
+        revealInFinder()
+    }
+
     // MARK: Zoom
 
-    @objc func zoomIn(_ sender: Any?) {
-        setMagnification(scrollView.magnification * 1.25)
-    }
-
-    @objc func zoomOut(_ sender: Any?) {
-        setMagnification(scrollView.magnification / 1.25)
-    }
-
-    @objc func zoomToActualSize(_ sender: Any?) {
-        setMagnification(1)
-    }
+    @objc func zoomIn(_ sender: Any?) { setMagnification(scrollView.magnification * 1.25) }
+    @objc func zoomOut(_ sender: Any?) { setMagnification(scrollView.magnification / 1.25) }
+    @objc func zoomToActualSize(_ sender: Any?) { setMagnification(1) }
 
     @objc func zoomToFit(_ sender: Any?) {
         let visible = scrollView.contentView.frame.size
@@ -233,47 +251,6 @@ final class EditorWindowController: NSWindowController, NSWindowDelegate, NSMenu
             return model.fileURL != nil
         }
         return true
-    }
-
-    @objc func revealInFinderAction(_ sender: Any?) {
-        revealInFinder()
-    }
-
-    // MARK: Closing
-
-    func windowShouldClose(_ sender: NSWindow) -> Bool {
-        canvas.commitTextEditing()
-        guard model.hasUnexportedChanges else { return true }
-
-        let alert = NSAlert()
-        alert.messageText = "Keep your annotations?"
-        alert.informativeText = "This screenshot has annotations that haven't been copied or saved."
-        alert.addButton(withTitle: "Copy & Close")
-        alert.addButton(withTitle: "Save & Close")
-        alert.addButton(withTitle: "Cancel")
-        let discard = alert.addButton(withTitle: "Discard")
-        discard.hasDestructiveAction = true
-        alert.beginSheetModal(for: sender) { [weak self] response in
-            guard let self else { return }
-            switch response {
-            case .alertFirstButtonReturn:
-                self.copyImage()
-                sender.close()
-            case .alertSecondButtonReturn:
-                self.save()
-                if !self.model.hasUnexportedChanges { sender.close() }
-            case .alertThirdButtonReturn:
-                break
-            default:
-                self.model.exportedChangeCount = self.model.changeCount
-                sender.close()
-            }
-        }
-        return false
-    }
-
-    func windowWillClose(_ notification: Notification) {
-        onClose?(self)
     }
 }
 
@@ -300,15 +277,86 @@ final class EditorWindow: NSWindow {
     }
 }
 
-/// Keeps track of open editor windows.
+/// A standalone editor window (used when "Open screenshots in" is set to
+/// separate windows, or via "Open in New Window").
+final class EditorWindowController: NSWindowController, NSWindowDelegate {
+    let editor: EditorViewController
+    var onClose: ((EditorWindowController) -> Void)?
+
+    var model: EditorModel { editor.model }
+
+    init(editor: EditorViewController) {
+        self.editor = editor
+        let window = EditorWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                  backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.tabbingMode = .disallowed
+        window.minSize = NSSize(width: 1000, height: 360)
+        super.init(window: window)
+        window.delegate = self
+        // As the content view controller it's in the responder chain for menu actions.
+        window.contentViewController = editor
+        editor.onTitleChange = { [weak self] in self?.updateTitle() }
+        updateTitle()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func updateTitle() {
+        guard let window else { return }
+        window.title = editor.windowTitle
+        window.subtitle = editor.windowSubtitle
+        window.representedURL = editor.model.fileURL
+    }
+
+    /// Sizes the window to fit the screenshot on `screen` and brings it forward.
+    func present(on screen: NSScreen?) {
+        guard let window else { return }
+        let target = screen ?? NSScreen.main ?? NSScreen.screens.first
+        let visible = target?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let titlebar: CGFloat = 52
+        let canvasSize = editor.model.canvasSize
+        let maxWidth = visible.width * 0.9
+        let maxHeight = visible.height * 0.9 - EditorViewController.toolbarHeight - titlebar
+        let fit = min(1, maxWidth / max(canvasSize.width, 1), maxHeight / max(canvasSize.height, 1))
+        let contentWidth = max(window.minSize.width, canvasSize.width * fit + 2)
+        let contentHeight = max(window.minSize.height - titlebar, canvasSize.height * fit + EditorViewController.toolbarHeight + 2)
+        let frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: contentWidth, height: contentHeight))
+        window.setFrame(NSRect(origin: NSPoint(x: visible.midX - frame.width / 2, y: visible.midY - frame.height / 2),
+                               size: frame.size), display: false)
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        editor.fitAndFocus()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        editor.persist()
+        onClose?(self)
+    }
+}
+
+/// Keeps track of standalone editor windows.
 @MainActor
 final class EditorManager {
     static let shared = EditorManager()
     private(set) var controllers: [EditorWindowController] = []
     var onWindowsChanged: (() -> Void)?
 
-    func open(_ capture: CapturedImage, savedURL: URL?, on screen: NSScreen?) {
-        let controller = EditorWindowController(capture: capture, savedURL: savedURL)
+    var openItemIDs: Set<UUID> { Set(controllers.map(\.editor.itemID)) }
+
+    func open(_ item: ScreenshotItem, capture: CapturedImage? = nil, on screen: NSScreen? = nil) {
+        // Already open: bring that window forward instead of a second copy.
+        if let existing = controllers.first(where: { $0.editor.itemID == item.id }) {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.window?.makeKeyAndOrderFront(nil)
+            return
+        }
+        let library = ScreenshotLibrary.shared
+        guard let capture = capture ?? library.capture(for: item) else { return }
+        let editor = EditorViewController(item: item, capture: capture, annotations: library.annotations(for: item),
+                                          showLibrary: nil)
+        let controller = EditorWindowController(editor: editor)
         controller.onClose = { [weak self] closed in
             guard let self else { return }
             self.controllers.removeAll { $0 === closed }
@@ -317,5 +365,9 @@ final class EditorManager {
         controllers.append(controller)
         onWindowsChanged?()
         controller.present(on: screen)
+    }
+
+    func persistAll() {
+        controllers.forEach { $0.editor.persist() }
     }
 }

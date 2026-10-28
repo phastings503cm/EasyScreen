@@ -29,8 +29,15 @@
   - Open in editor
   - Copy to clipboard
   - Save to a folder (PNG or JPEG, custom filename prefix)
+- **One EasyScreen window with all your screenshots** — a grid of every capture, newest first and grouped by day.
+  Click one to edit it right there, then **‹ Library** (or Esc) to go back. New captures open in the same window, so ten
+  screenshots don't mean ten editor windows. Prefer separate windows? Right-click → *Open in New Window*, or change
+  *Settings → Library → Open screenshots in*.
+  - Every capture is kept in the library (independently of "Save to folder"), and **annotations stay editable** — come back
+    tomorrow and move that arrow. Choose how long to keep screenshots: forever, 3 months, 1 month, 1 week or 1 day.
 - **Annotation editor**
   - Rectangles/squares, circles/ellipses, arrows, and text — **with or without a background label**
+  - **Highlighter**: a freehand marker that tints like a real one (text underneath stays crisp); hold Shift for a straight line
   - **Obfuscate** passwords, emails, faces or anything else: **pixelate**, **blur** or cover with a **solid** block. The effect is
     computed from the original pixels, so nothing underneath survives in the saved or copied image
   - **Edit Text**: EasyScreen finds the text in your screenshot (using Apple's on-device Vision framework). Click a word, or drag across
@@ -42,6 +49,10 @@
 - **Custom keyboard shortcuts** for capture region, capture full screen, and opening settings.
 - Retina-aware: output keeps full resolution and the right DPI.
 - Built natively in Swift with ScreenCaptureKit. No dependencies, no analytics, no network access.
+
+![Library](docs/library.png)
+
+![Editor with highlighter](docs/editor-highlighter.png)
 
 ![Editor](docs/editor.png)
 
@@ -83,6 +94,7 @@ Fix it once:
 | Action | How |
 | --- | --- |
 | Capture a region | **⇧⌘1**, or menu bar icon → *Capture Region* |
+| See all screenshots | Click EasyScreen in the Dock, menu bar icon → *Open EasyScreen*, or ⌘L |
 | Capture full screen | menu bar icon → *Capture Full Screen* (assign a shortcut in Settings) |
 | Choose what happens after capture | Settings → *After capture*, or the menu bar icon's quick toggles |
 | Change shortcuts | Settings → *Keyboard shortcuts* → click a shortcut and type a new one (⌫ clears, Esc cancels) |
@@ -100,7 +112,8 @@ Fix it once:
 
 | Key | Tool / action |
 | --- | --- |
-| V · R · O · A · T · B · E | Select · Rectangle · Circle · Arrow · Text · Obfuscate (**B**lur) · **E**dit Text |
+| V · R · O · A · H · T · B · E | Select · Rectangle · Circle · Arrow · **H**ighlighter · Text · Obfuscate (**B**lur) · **E**dit Text |
+| Shift while highlighting | Straight highlighter line |
 | Shift while drawing | Square / circle / 45° arrow |
 | Double-click text | Edit it (Return finishes, Shift-Return adds a line) |
 | Edit Text tool | Click a word to change it · drag across words to change several · Delete the text to erase it |
@@ -109,7 +122,7 @@ Fix it once:
 | ⌘Z / ⇧⌘Z | Undo / redo |
 | ⌘C · ⌘S · ⇧⌘S | Copy · Save · Save As |
 | ⌘0 · ⌘9 · ⌘+ · ⌘- | Actual size · Zoom to fit · Zoom in · Zoom out |
-| Esc | Deselect, then close |
+| Esc | Deselect, then back to the library (or close a separate editor window) |
 
 ## Build from source
 

@@ -1,7 +1,7 @@
 import AppKit
 
 enum EditorTool: String, CaseIterable, Identifiable {
-    case select, rectangle, ellipse, arrow, text, obfuscate, editText
+    case select, rectangle, ellipse, arrow, highlighter, text, obfuscate, editText
 
     var id: String { rawValue }
 
@@ -11,6 +11,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .rectangle: return "Rectangle"
         case .ellipse: return "Circle"
         case .arrow: return "Arrow"
+        case .highlighter: return "Highlighter"
         case .text: return "Text"
         case .obfuscate: return "Obfuscate"
         case .editText: return "Edit Text"
@@ -23,6 +24,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .rectangle: return "rectangle"
         case .ellipse: return "circle"
         case .arrow: return "arrow.up.right"
+        case .highlighter: return "highlighter"
         case .text: return "textformat"
         case .obfuscate: return "squareshape.split.3x3"
         case .editText: return "character.cursor.ibeam"
@@ -35,6 +37,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .rectangle: return "r"
         case .ellipse: return "o"
         case .arrow: return "a"
+        case .highlighter: return "h"
         case .text: return "t"
         case .obfuscate: return "b"
         case .editText: return "e"
@@ -65,6 +68,8 @@ struct Annotation: Identifiable, Equatable {
         case arrow(from: CGPoint, to: CGPoint)
         case text(TextBox)
         case obfuscate(Obfuscation)
+        /// Freehand highlighter stroke; `lineWidth` is the marker width.
+        case highlight([CGPoint])
     }
 
     let id: UUID
@@ -81,6 +86,11 @@ struct Annotation: Identifiable, Equatable {
 
     var isText: Bool {
         if case .text = kind { return true }
+        return false
+    }
+
+    var isHighlight: Bool {
+        if case .highlight = kind { return true }
         return false
     }
 
@@ -102,6 +112,10 @@ struct Annotation: Identifiable, Equatable {
             return AnnotationRenderer.textFrame(for: box)
         case .obfuscate(let o):
             return o.rect.standardized
+        case .highlight(let points):
+            guard let first = points.first else { return .zero }
+            return points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
+                .insetBy(dx: -lineWidth / 2, dy: -lineWidth / 2)
         }
     }
 
@@ -118,6 +132,8 @@ struct Annotation: Identifiable, Equatable {
         case .obfuscate(var o):
             o.rect = o.rect.offsetBy(dx: dx, dy: dy)
             copy.kind = .obfuscate(o)
+        case .highlight(let points):
+            copy.kind = .highlight(points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) })
         }
         return copy
     }
@@ -150,6 +166,10 @@ struct Annotation: Identifiable, Equatable {
             return abs(d - 1) * min(rx, ry) <= reach
         case .arrow(let a, let b):
             return Geometry.distance(from: p, toSegment: a, b) <= reach + 2
+        case .highlight(let points):
+            guard let first = points.first else { return false }
+            if points.count == 1 { return hypot(p.x - first.x, p.y - first.y) <= reach }
+            return zip(points, points.dropFirst()).contains { Geometry.distance(from: p, toSegment: $0, $1) <= reach }
         case .text(let box):
             return AnnotationRenderer.textFrame(for: box).insetBy(dx: -tolerance / 2, dy: -tolerance / 2).contains(p)
         }
@@ -266,7 +286,44 @@ enum AnnotationRenderer {
 
         case .obfuscate(let obfuscation):
             drawObfuscation(obfuscation, context: context)
+
+        case .highlight(let points):
+            drawHighlight(points, width: annotation.lineWidth, color: annotation.color)
         }
+    }
+
+    /// A smoothed curve through the recorded points.
+    static func highlightPath(_ points: [CGPoint]) -> CGPath {
+        let path = CGMutablePath()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        guard points.count > 2 else {
+            path.addLine(to: points.last ?? first)
+            return path
+        }
+        for i in 1..<(points.count - 1) {
+            let mid = CGPoint(x: (points[i].x + points[i + 1].x) / 2, y: (points[i].y + points[i + 1].y) / 2)
+            path.addQuadCurve(to: mid, control: points[i])
+        }
+        path.addLine(to: points[points.count - 1])
+        return path
+    }
+
+    /// Multiplies the marker color into the screenshot, like a real
+    /// highlighter: light backgrounds take the tint, dark text stays dark and
+    /// readable. One stroke call per mark, so overlapping parts of the same
+    /// stroke don't get darker.
+    static func drawHighlight(_ points: [CGPoint], width: CGFloat, color: NSColor) {
+        guard let ctx = NSGraphicsContext.current?.cgContext, !points.isEmpty else { return }
+        ctx.saveGState()
+        ctx.setBlendMode(.multiply)
+        ctx.setStrokeColor(color.withAlphaComponent(min(color.alphaComponent, 0.9)).cgColor)
+        ctx.setLineWidth(width)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.addPath(highlightPath(points))
+        ctx.strokePath()
+        ctx.restoreGState()
     }
 
     static func drawArrow(from a: CGPoint, to b: CGPoint, lineWidth: CGFloat, color: NSColor) {

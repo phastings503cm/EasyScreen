@@ -8,6 +8,8 @@ struct EditorToolbarActions {
     var save: () -> Void
     var saveAs: () -> Void
     var revealInFinder: (() -> Void)?
+    /// Back to the library grid (only when the editor is inside the main window).
+    var showLibrary: (() -> Void)?
     /// Returns keyboard focus to the canvas after a toolbar click.
     var refocus: () -> Void
 }
@@ -30,6 +32,13 @@ struct EditorToolbar: View {
 
     var body: some View {
         HStack(spacing: 10) {
+            if let showLibrary = actions.showLibrary {
+                Button(action: showLibrary) {
+                    Label("Library", systemImage: "chevron.left")
+                }
+                .help("Back to all screenshots (Esc)")
+                divider
+            }
             toolPicker
             divider
             if !model.showsObfuscationControls && !model.showsTextEditHint {
@@ -74,9 +83,9 @@ struct EditorToolbar: View {
     private var colorRow: some View {
         HStack(spacing: 5) {
             ForEach(Array(Self.swatches.enumerated()), id: \.offset) { _, swatch in
-                let isSelected = swatch.hexString == model.color.hexString
+                let isSelected = swatch.hexString == model.activeColor.hexString
                 Button {
-                    model.color = swatch
+                    model.activeColor = swatch
                     actions.refocus()
                 } label: {
                     Circle()
@@ -90,8 +99,8 @@ struct EditorToolbar: View {
                 .help(swatch.hexString)
             }
             ColorPicker("", selection: Binding(
-                get: { Color(nsColor: model.color) },
-                set: { model.color = NSColor($0) }
+                get: { Color(nsColor: model.activeColor) },
+                set: { model.activeColor = NSColor($0) }
             ), supportsOpacity: true)
             .labelsHidden()
             .help("Custom color")
@@ -144,16 +153,17 @@ struct EditorToolbar: View {
             }
         } else {
             HStack(spacing: 6) {
-                Image(systemName: "lineweight").foregroundStyle(.secondary)
-                Slider(value: Binding(get: { Double(model.lineWidth) }, set: { model.lineWidth = CGFloat($0.rounded()) }),
-                       in: 1...24)
+                Image(systemName: model.editsHighlighterStyle ? "highlighter" : "lineweight").foregroundStyle(.secondary)
+                Slider(value: Binding(get: { Double(model.activeLineWidth) },
+                                      set: { model.activeLineWidth = CGFloat($0.rounded()) }),
+                       in: model.activeLineWidthRange)
                     .frame(width: 100)
-                Text("\(Int(model.lineWidth))")
+                Text("\(Int(model.activeLineWidth))")
                     .monospacedDigit()
                     .frame(width: 22, alignment: .leading)
                     .foregroundStyle(.secondary)
             }
-            .help("Line thickness")
+            .help(model.editsHighlighterStyle ? "Highlighter width (hold Shift for a straight line)" : "Line thickness")
         }
     }
 

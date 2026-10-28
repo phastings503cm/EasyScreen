@@ -57,7 +57,7 @@ final class SnapshotRenderTests: XCTestCase {
     func testRenderEditor() throws {
         let image = FakeDesktop.render(size: CGSize(width: 900, height: 560), scale: 2)
         let suite = "EasyScreenSnapshots-\(UUID().uuidString)"
-        let controller = EditorWindowController(capture: CapturedImage(image: image, scale: 2, date: Date()), savedURL: nil)
+        let controller = Self.makeEditorWindow(CapturedImage(image: image, scale: 2, date: Date()))
         defer { UserDefaults().removePersistentDomain(forName: suite) }
         let model = controller.model
 
@@ -100,7 +100,7 @@ final class SnapshotRenderTests: XCTestCase {
     func testRenderEditorFeatures() throws {
         let size = CGSize(width: 760, height: 380), scale: CGFloat = 2
         let image = Self.invoiceScreenshot(size: size, scale: scale)
-        let controller = EditorWindowController(capture: CapturedImage(image: image, scale: scale, date: Date()), savedURL: nil)
+        let controller = Self.makeEditorWindow(CapturedImage(image: image, scale: scale, date: Date()))
         let model = controller.model
         let window = try XCTUnwrap(controller.window)
         window.setContentSize(NSSize(width: 1040, height: 520))
@@ -199,6 +199,76 @@ final class SnapshotRenderTests: XCTestCase {
         return ctx.makeImage()!
     }
 
+    func testRenderLibraryAndHighlighter() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("EasyScreenSnapshotLibrary-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ScreenshotLibrary(root: root, trashesDeletedItems: false)
+        // Anchor at 4 PM today so "Today" and "Yesterday" group predictably.
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(16 * 3600)
+        let day: TimeInterval = 24 * 3600
+
+        // A few screenshots across two days.
+        let invoice = Self.invoiceScreenshot(size: CGSize(width: 760, height: 380), scale: 2)
+        let shots: [(CGImage, TimeInterval)] = [
+            (FakeDesktop.render(size: CGSize(width: 900, height: 560), scale: 2), -day - 3000),
+            (FeatureImages.text("Build succeeded in 41.2s", fontSize: 30, size: CGSize(width: 620, height: 160), scale: 2), -day - 600),
+            (FakeDesktop.render(size: CGSize(width: 500, height: 700), scale: 2), -7200),
+            (FeatureImages.text("Meeting moved to 3:30 PM", fontSize: 28, size: CGSize(width: 700, height: 200), scale: 2), -5400),
+            (FakeDesktop.render(size: CGSize(width: 1200, height: 500), scale: 2), -1800),
+            (invoice, -60),
+        ]
+        var items: [ScreenshotItem] = []
+        for (image, offset) in shots {
+            items.append(library.add(CapturedImage(image: image, scale: 2, date: now.addingTimeInterval(offset)), exportURL: nil))
+        }
+
+        // Annotate the newest one (highlighter + box), as the editor would.
+        let newest = try XCTUnwrap(items.last)
+        let model = EditorModel(capture: CapturedImage(image: invoice, scale: 2, date: now))
+        model.add(model.makeHighlight(at: CGPoint(x: 52, y: 147)))
+        if let id = model.annotations.last?.id {
+            model.update(id) { $0.kind = .highlight([CGPoint(x: 52, y: 147), CGPoint(x: 150, y: 148), CGPoint(x: 252, y: 147)]) }
+        }
+        let mark = Annotation(kind: .highlight([CGPoint(x: 52, y: 237), CGPoint(x: 160, y: 238), CGPoint(x: 330, y: 237)]),
+                              color: NSColor(srgbRed: 0.4, green: 0.95, blue: 0.5, alpha: 1), lineWidth: 26)
+        model.add(mark)
+        model.add(model.makeAnnotation(.rectangle(CGRect(x: 520, y: 20, width: 200, height: 52))))
+        library.saveEdits(for: newest.id, annotations: model.annotations, rendered: model.renderImage())
+        library.flush()
+
+        // The grid.
+        let actions = LibraryActions(open: { _ in }, openInNewWindow: { _ in }, copy: { _ in }, revealExport: { _ in },
+                                     moveToTrash: { _ in }, captureRegion: {}, openImage: {})
+        let hosting = NSHostingView(rootView: LibraryView(library: library, actions: actions))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 820), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = hosting
+        // Ordered in (far off-screen) so SwiftUI completes its layout passes.
+        window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        window.orderFrontRegardless()
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(1.0)) // thumbnails load asynchronously
+        hosting.layoutSubtreeIfNeeded()
+        try save(hosting, name: "library-grid")
+        window.close()
+
+        // The editor as it appears inside the main window, highlighter selected.
+        let item = try XCTUnwrap(library.items.first)
+        let editor = EditorViewController(item: item, capture: try XCTUnwrap(library.capture(for: item)),
+                                          annotations: library.annotations(for: item), showLibrary: {})
+        let editorWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1180, height: 640),
+                                    styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        editorWindow.isReleasedWhenClosed = false
+        editorWindow.contentViewController = editor
+        editorWindow.setContentSize(NSSize(width: 1180, height: 640))
+        editor.model.tool = .highlighter
+        editor.fitAndFocus()
+        editorWindow.contentView?.layoutSubtreeIfNeeded()
+        try save(try XCTUnwrap(editorWindow.contentView), name: "library-editor-highlighter")
+        editorWindow.close()
+    }
+
     func testRenderSettings() throws {
         let suite = "EasyScreenSnapshots-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -218,6 +288,16 @@ final class SnapshotRenderTests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    static func makeItem(for capture: CapturedImage) -> ScreenshotItem {
+        ScreenshotItem(id: UUID(), createdAt: capture.date, updatedAt: Date(), scale: Double(capture.scale),
+                    pixelWidth: capture.image.width, pixelHeight: capture.image.height, exportPath: nil, annotationCount: 0)
+    }
+
+    static func makeEditorWindow(_ capture: CapturedImage) -> EditorWindowController {
+        EditorWindowController(editor: EditorViewController(item: makeItem(for: capture), capture: capture,
+                                                            annotations: [], showLibrary: nil))
+    }
 
     private func makeOverlay(snapshot: DisplaySnapshot, windows: [OnScreenWindow],
                              controller: SelectionOverlayController) -> (NSWindow, OverlayView) {

@@ -10,6 +10,7 @@ struct SettingsView: View {
     var body: some View {
         Form {
             afterCaptureSection
+            librarySection
             shortcutsSection
             screenshotModeSection
             generalSection
@@ -28,6 +29,7 @@ struct SettingsView: View {
         Section {
             Toggle(isOn: $prefs.openEditor) {
                 Label("Open in editor", systemImage: "pencil.and.outline")
+                    .help("Opens in the EasyScreen window, or a new window — see Library below")
             }
             Toggle(isOn: $prefs.copyToClipboard) {
                 Label("Copy to clipboard", systemImage: "doc.on.clipboard")
@@ -72,6 +74,43 @@ struct SettingsView: View {
                     .font(.callout)
             }
         }
+    }
+
+    // MARK: Library
+
+    private var librarySection: some View {
+        Section {
+            Picker("Open screenshots in", selection: $prefs.editorPresentation) {
+                ForEach(EditorPresentation.allCases) { Text($0.title).tag($0) }
+            }
+            Picker("Keep screenshots in the library", selection: $prefs.libraryRetention) {
+                ForEach(LibraryRetention.allCases) { Text($0.title).tag($0) }
+            }
+            HStack {
+                Button("Show All Screenshots") { MainWindowController.shared.showLibraryWindow() }
+                Spacer()
+                Button("Empty Library…", role: .destructive, action: confirmEmptyLibrary)
+            }
+        } header: {
+            Text("Library")
+        } footer: {
+            Text("""
+            Every capture is kept in EasyScreen's library so you can come back and edit it — annotations stay             editable. This is separate from “Save to folder”. Right-click a screenshot in the library to open it             in its own window.
+            """)
+            .foregroundStyle(.secondary)
+            .font(.callout)
+        }
+    }
+
+    private func confirmEmptyLibrary() {
+        let alert = NSAlert()
+        alert.messageText = "Move all screenshots in the library to the Trash?"
+        alert.informativeText = "Files you saved to a folder aren't affected."
+        alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        MainWindowController.shared.showLibrary()
+        ScreenshotLibrary.shared.removeAll(keeping: EditorManager.shared.openItemIDs)
     }
 
     // MARK: Shortcuts

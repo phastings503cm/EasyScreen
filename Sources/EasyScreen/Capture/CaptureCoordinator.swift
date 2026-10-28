@@ -93,8 +93,13 @@ final class CaptureCoordinator {
             }
         }
 
+        // Every capture goes into the library, whatever else is enabled.
+        let library = ScreenshotLibrary.shared
+        let item = library.add(capture, exportURL: savedURL)
+        library.applyRetention(prefs.libraryRetention, keeping: Self.openItemIDs.union([item.id]))
+
         if prefs.openEditor {
-            EditorManager.shared.open(capture, savedURL: savedURL, on: screen)
+            Self.openEditor(for: item, capture: capture, on: screen)
         } else {
             Self.restoreFocus(to: previousApp)
         }
@@ -103,6 +108,23 @@ final class CaptureCoordinator {
             ToastHUD.shared.show("No after-capture action is enabled", symbol: "exclamationmark.triangle.fill", on: screen)
         } else if prefs.showConfirmation, !confirmations.isEmpty {
             ToastHUD.shared.show(confirmations.joined(separator: "  ·  "), on: screen)
+        }
+    }
+
+    /// Library items currently open in an editor (never auto-deleted).
+    static var openItemIDs: Set<UUID> {
+        var ids = EditorManager.shared.openItemIDs
+        if let id = MainWindowController.shared.openItemID { ids.insert(id) }
+        return ids
+    }
+
+    /// Opens a library item according to the "Open screenshots in" setting.
+    static func openEditor(for item: ScreenshotItem, capture: CapturedImage? = nil, on screen: NSScreen? = nil) {
+        switch Preferences.shared.editorPresentation {
+        case .mainWindow:
+            MainWindowController.shared.showEditor(for: item, capture: capture)
+        case .separateWindows:
+            EditorManager.shared.open(item, capture: capture, on: screen)
         }
     }
 

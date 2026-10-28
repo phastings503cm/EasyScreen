@@ -22,6 +22,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case moving(id: UUID, last: CGPoint, editOnClick: Bool)
         case resizing(id: UUID, handle: Handle, original: Annotation)
         case pickingWords
+        case highlighting(id: UUID)
     }
 
     /// A word found by text recognition: (line index, word index).
@@ -187,7 +188,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     private func drawSelectionDecorations(for annotation: Annotation) {
         switch annotation.kind {
-        case .text, .ellipse, .obfuscate:
+        case .text, .ellipse, .obfuscate, .highlight:
             drawDashedOutline(annotation.bounds)
         default:
             break
@@ -212,7 +213,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return Self.cornerHandles(o.rect)
         case .arrow(let a, let b):
             return [(.arrowStart, a), (.arrowEnd, b)]
-        case .text:
+        case .text, .highlight:
             return []
         }
     }
@@ -290,6 +291,13 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 beginNewText(at: p)
             }
 
+        case .highlighter:
+            // Like a real pen: always starts a new stroke (use Select to move one).
+            let annotation = model.makeHighlight(at: p)
+            model.add(annotation, recordUndo: false)
+            model.selectedID = nil
+            gesture = .highlighting(id: annotation.id)
+
         case .editText:
             if let hit {
                 model.selectedID = hit.id
@@ -332,6 +340,20 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .none:
             break
 
+        case .highlighting(let id):
+            model.update(id) { annotation in
+                guard case .highlight(var points) = annotation.kind, let first = points.first else { return }
+                if shift {
+                    // Shift: straight stroke, snapped to 45°.
+                    points = [first, Geometry.snap45(from: first, to: p)]
+                } else if let last = points.last, hypot(p.x - last.x, p.y - last.y) >= 1.5 / magnification {
+                    points.append(p)
+                } else {
+                    return
+                }
+                annotation.kind = .highlight(points)
+            }
+
         case .pickingWords:
             if let ref = word(at: p), ref.line == pickStart?.line, ref != pickCurrent {
                 pickCurrent = ref
@@ -347,7 +369,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 case .rectangle: annotation.kind = .rectangle(Geometry.rect(from: start, to: p, square: shift))
                 case .ellipse: annotation.kind = .ellipse(Geometry.rect(from: start, to: p, square: shift))
                 case .arrow: annotation.kind = .arrow(from: start, to: shift ? Geometry.snap45(from: start, to: p) : p)
-                case .text: break
+                case .text, .highlight: break
                 }
             }
 
@@ -399,6 +421,13 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .pickingWords:
             finishPickingWords()
 
+        case .highlighting(let id):
+            if let annotation = model.annotations.first(where: { $0.id == id }), isDegenerate(annotation) {
+                model.remove(id, recordUndo: false)
+            } else {
+                model.pushUndo(gestureStartAnnotations)
+            }
+
         case .creating(let id, _):
             if let annotation = model.annotations.first(where: { $0.id == id }), isDegenerate(annotation) {
                 model.remove(id, recordUndo: false)
@@ -428,6 +457,9 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return box.string.isEmpty
         case .obfuscate(let o):
             return o.rect.width < 4 || o.rect.height < 4
+        case .highlight(let points):
+            guard let first = points.first else { return true }
+            return points.allSatisfy { hypot($0.x - first.x, $0.y - first.y) < 2 }
         }
     }
 
@@ -468,7 +500,8 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             if model.selectedID != nil {
                 model.selectedID = nil
             } else {
-                window?.performClose(nil)
+                // Back to the library, or close a standalone editor window.
+                NSApp.sendAction(#selector(EditorViewController.leaveEditor(_:)), to: nil, from: self)
             }
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if let selected = model.selected, selected.isText { beginEditing(selected.id) }

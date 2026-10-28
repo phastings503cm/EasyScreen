@@ -23,6 +23,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .store(in: &cancellables)
 
         EditorManager.shared.onWindowsChanged = { [weak self] in self?.updateActivationPolicy() }
+        MainWindowController.shared.onVisibilityChanged = { [weak self] in self?.updateActivationPolicy() }
+        ScreenshotLibrary.shared.applyRetention(prefs.libraryRetention)
         SettingsWindowController.shared.onVisibilityChanged = { [weak self] in self?.updateActivationPolicy() }
 
         if !prefs.hasCompletedFirstLaunch {
@@ -35,9 +37,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// Opening the app again (Finder, Spotlight, Launchpad) shows Settings,
     /// since there's no other window to bring forward.
+    /// Opening the app again (Dock, Finder, Spotlight) shows the library.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if !flag { SettingsWindowController.shared.show() }
+        if !flag { MainWindowController.shared.showLibraryWindow() }
         return true
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainWindowController.shared.persistOpenEditor()
+        EditorManager.shared.persistAll()
+        ScreenshotLibrary.shared.flush()
+    }
+
+    @objc func showLibrary(_ sender: Any?) {
+        MainWindowController.shared.showLibraryWindow()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -106,7 +119,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             alert.runModal()
             return
         }
-        EditorManager.shared.open(capture, savedURL: url, on: NSScreen.main)
+        let item = ScreenshotLibrary.shared.add(capture, exportURL: url)
+        CaptureCoordinator.openEditor(for: item, capture: capture, on: NSScreen.main)
     }
 
     @objc func toggleOpenEditor(_ sender: Any?) { prefs.openEditor.toggle() }
@@ -140,6 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard menu === statusItem?.menu else { return }
         menu.removeAllItems()
 
+        let library = menu.addItem(withTitle: "Open EasyScreen", action: #selector(showLibrary(_:)), keyEquivalent: "")
+        library.image = NSImage(systemSymbolName: "photo.on.rectangle", accessibilityDescription: nil)
+        library.target = self
+        menu.addItem(.separator())
         let region = menu.addItem(withTitle: "Capture Region", action: #selector(captureRegionFromMenu(_:)), keyEquivalent: "")
         region.image = NSImage(systemSymbolName: "rectangle.dashed", accessibilityDescription: nil)
         applyShortcut(prefs.hotkey(for: .captureRegion), to: region)
@@ -204,6 +222,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Show a Dock icon (and menu bar) only while an editor or Settings is open.
     private func updateActivationPolicy() {
         let hasWindows = !EditorManager.shared.controllers.isEmpty || SettingsWindowController.shared.isVisible
+            || MainWindowController.shared.isVisible
         let desired: NSApplication.ActivationPolicy = hasWindows ? .regular : .accessory
         if NSApp.activationPolicy() != desired {
             NSApp.setActivationPolicy(desired)
@@ -267,12 +286,13 @@ enum MainMenu {
         file.addItem(withTitle: "Capture Region", action: #selector(AppDelegate.captureRegionFromMenu(_:)), keyEquivalent: "")
         file.addItem(withTitle: "Capture Full Screen", action: #selector(AppDelegate.captureFullScreenFromMenu(_:)), keyEquivalent: "")
         file.addItem(withTitle: "Open Image…", action: #selector(AppDelegate.openImage(_:)), keyEquivalent: "o")
+        file.addItem(withTitle: "Show All Screenshots", action: #selector(AppDelegate.showLibrary(_:)), keyEquivalent: "l")
         file.addItem(.separator())
         file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        file.addItem(withTitle: "Save", action: #selector(EditorWindowController.saveDocument(_:)), keyEquivalent: "s")
-        let saveAs = file.addItem(withTitle: "Save As…", action: #selector(EditorWindowController.saveDocumentAs(_:)), keyEquivalent: "s")
+        file.addItem(withTitle: "Save", action: #selector(EditorViewController.saveDocument(_:)), keyEquivalent: "s")
+        let saveAs = file.addItem(withTitle: "Save As…", action: #selector(EditorViewController.saveDocumentAs(_:)), keyEquivalent: "s")
         saveAs.keyEquivalentModifierMask = [.command, .shift]
-        file.addItem(withTitle: "Show in Finder", action: #selector(EditorWindowController.revealInFinderAction(_:)), keyEquivalent: "")
+        file.addItem(withTitle: "Show in Finder", action: #selector(EditorViewController.revealInFinderAction(_:)), keyEquivalent: "")
         add(file, title: "File", to: main)
 
         let edit = NSMenu(title: "Edit")
@@ -288,10 +308,10 @@ enum MainMenu {
         add(edit, title: "Edit", to: main)
 
         let view = NSMenu(title: "View")
-        view.addItem(withTitle: "Actual Size", action: #selector(EditorWindowController.zoomToActualSize(_:)), keyEquivalent: "0")
-        view.addItem(withTitle: "Zoom to Fit", action: #selector(EditorWindowController.zoomToFit(_:)), keyEquivalent: "9")
-        view.addItem(withTitle: "Zoom In", action: #selector(EditorWindowController.zoomIn(_:)), keyEquivalent: "+")
-        view.addItem(withTitle: "Zoom Out", action: #selector(EditorWindowController.zoomOut(_:)), keyEquivalent: "-")
+        view.addItem(withTitle: "Actual Size", action: #selector(EditorViewController.zoomToActualSize(_:)), keyEquivalent: "0")
+        view.addItem(withTitle: "Zoom to Fit", action: #selector(EditorViewController.zoomToFit(_:)), keyEquivalent: "9")
+        view.addItem(withTitle: "Zoom In", action: #selector(EditorViewController.zoomIn(_:)), keyEquivalent: "+")
+        view.addItem(withTitle: "Zoom Out", action: #selector(EditorViewController.zoomOut(_:)), keyEquivalent: "-")
         add(view, title: "View", to: main)
 
         let window = NSMenu(title: "Window")

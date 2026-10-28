@@ -38,6 +38,8 @@ final class EditorModel: ObservableObject {
         didSet { styleChanged(.textBackgroundColor) }
     }
     @Published var textBold: Bool { didSet { styleChanged(.textBold) } }
+    @Published var highlighterColor: NSColor { didSet { styleChanged(.highlighterColor) } }
+    @Published var highlighterWidth: CGFloat { didSet { styleChanged(.highlighterWidth) } }
     @Published var obfuscationStyle: ObfuscationStyle { didSet { styleChanged(.obfuscationStyle) } }
     @Published var obfuscationStrength: CGFloat { didSet { styleChanged(.obfuscationStrength) } }
 
@@ -61,7 +63,7 @@ final class EditorModel: ObservableObject {
     private var coalesceDate = Date.distantPast
     private let preferences: Preferences
 
-    init(capture: CapturedImage, preferences: Preferences = .shared) {
+    init(capture: CapturedImage, annotations: [Annotation] = [], preferences: Preferences = .shared) {
         self.image = capture.image
         self.scale = capture.scale
         self.captureDate = capture.date
@@ -73,6 +75,9 @@ final class EditorModel: ObservableObject {
         self.textBackground = preferences.editorTextBackground
         self.textBackgroundColor = preferences.editorTextBackgroundColor
         self.textBold = preferences.editorTextBold
+        self.highlighterColor = preferences.editorHighlighterColor
+        self.highlighterWidth = CGFloat(preferences.editorHighlighterWidth)
+        self.annotations = annotations
         self.obfuscationStyle = preferences.editorObfuscationStyle
         self.obfuscationStrength = CGFloat(preferences.editorObfuscationStrength)
     }
@@ -86,6 +91,27 @@ final class EditorModel: ObservableObject {
     var showsTextControls: Bool {
         if let selected { return selected.isText }
         return tool == .text
+    }
+
+    /// The color swatches and width slider edit the highlighter's own style
+    /// while it's in use, so it stays yellow even if boxes are red.
+    var editsHighlighterStyle: Bool {
+        if let selected { return selected.isHighlight }
+        return tool == .highlighter
+    }
+
+    var activeColor: NSColor {
+        get { editsHighlighterStyle ? highlighterColor : color }
+        set { if editsHighlighterStyle { highlighterColor = newValue } else { color = newValue } }
+    }
+
+    var activeLineWidth: CGFloat {
+        get { editsHighlighterStyle ? highlighterWidth : lineWidth }
+        set { if editsHighlighterStyle { highlighterWidth = newValue } else { lineWidth = newValue } }
+    }
+
+    var activeLineWidthRange: ClosedRange<Double> {
+        editsHighlighterStyle ? 6...48 : 1...24
     }
 
     var showsObfuscationControls: Bool {
@@ -207,6 +233,7 @@ final class EditorModel: ObservableObject {
 
     private enum StyleProperty: String {
         case color, lineWidth, fontSize, textBackground, textBackgroundColor, textBold
+        case highlighterColor, highlighterWidth
         case obfuscationStyle, obfuscationStrength
     }
 
@@ -218,13 +245,21 @@ final class EditorModel: ObservableObject {
         var updated = selected
         switch property {
         case .color:
-            if case .obfuscate = selected.kind { return }
-            updated.color = color
+            switch selected.kind {
+            case .obfuscate, .highlight: return
+            default: updated.color = color
+            }
         case .lineWidth:
             switch selected.kind {
-            case .text, .obfuscate: return
+            case .text, .obfuscate, .highlight: return
             default: updated.lineWidth = lineWidth
             }
+        case .highlighterColor:
+            guard selected.isHighlight else { return }
+            updated.color = highlighterColor
+        case .highlighterWidth:
+            guard selected.isHighlight else { return }
+            updated.lineWidth = highlighterWidth
         case .fontSize, .textBackground, .textBackgroundColor, .textBold:
             guard var box = selected.textBox else { return }
             box.fontSize = fontSize
@@ -263,6 +298,8 @@ final class EditorModel: ObservableObject {
         preferences.editorTextBackground = textBackground
         preferences.editorTextBackgroundColor = textBackgroundColor
         preferences.editorTextBold = textBold
+        preferences.editorHighlighterColor = highlighterColor
+        preferences.editorHighlighterWidth = Double(highlighterWidth)
         preferences.editorObfuscationStyle = obfuscationStyle
         preferences.editorObfuscationStrength = Double(obfuscationStrength)
     }
@@ -278,6 +315,9 @@ final class EditorModel: ObservableObject {
             textBold = box.isBold
             if box.replacing == nil { textBackground = box.hasBackground }
             textBackgroundColor = box.backgroundColor
+        } else if selected.isHighlight {
+            highlighterColor = selected.color
+            highlighterWidth = selected.lineWidth
         } else if case .obfuscate(let o) = selected.kind {
             obfuscationStyle = o.style
             obfuscationStrength = o.strength
@@ -290,6 +330,10 @@ final class EditorModel: ObservableObject {
     /// Builds a new annotation using the current style.
     func makeAnnotation(_ kind: Annotation.Kind) -> Annotation {
         Annotation(kind: kind, color: color, lineWidth: lineWidth)
+    }
+
+    func makeHighlight(at point: CGPoint) -> Annotation {
+        Annotation(kind: .highlight([point]), color: highlighterColor, lineWidth: highlighterWidth)
     }
 
     func makeObfuscation(at origin: CGPoint) -> Annotation {

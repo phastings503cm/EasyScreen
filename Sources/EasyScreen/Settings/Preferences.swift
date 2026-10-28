@@ -1,6 +1,19 @@
 import AppKit
 import Combine
 
+enum EditorPresentation: String, CaseIterable, Identifiable {
+    case mainWindow, separateWindows
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .mainWindow: return "The EasyScreen window"
+        case .separateWindows: return "A new window each time"
+        }
+    }
+}
+
 enum ImageFormat: String, CaseIterable, Identifiable {
     case png
     case jpeg
@@ -25,6 +38,15 @@ final class Preferences: ObservableObject {
     @Published var imageFormat: ImageFormat { didSet { defaults.set(imageFormat.rawValue, forKey: Keys.imageFormat) } }
     @Published var filenamePrefix: String { didSet { defaults.set(filenamePrefix, forKey: Keys.filenamePrefix) } }
 
+    // MARK: Library
+
+    @Published var editorPresentation: EditorPresentation {
+        didSet { defaults.set(editorPresentation.rawValue, forKey: Keys.editorPresentation) }
+    }
+    @Published var libraryRetention: LibraryRetention {
+        didSet { defaults.set(libraryRetention.rawValue, forKey: Keys.libraryRetention) }
+    }
+
     // MARK: Feedback
 
     @Published var playSound: Bool { didSet { defaults.set(playSound, forKey: Keys.playSound) } }
@@ -45,6 +67,12 @@ final class Preferences: ObservableObject {
     @Published var editorFontSize: Double { didSet { defaults.set(editorFontSize, forKey: Keys.editorFontSize) } }
     @Published var editorTextBackground: Bool {
         didSet { defaults.set(editorTextBackground, forKey: Keys.editorTextBackground) }
+    }
+    @Published var editorHighlighterColor: NSColor {
+        didSet { defaults.set(editorHighlighterColor.hexString, forKey: Keys.editorHighlighterColor) }
+    }
+    @Published var editorHighlighterWidth: Double {
+        didSet { defaults.set(editorHighlighterWidth, forKey: Keys.editorHighlighterWidth) }
     }
     @Published var editorTextBold: Bool { didSet { defaults.set(editorTextBold, forKey: Keys.editorTextBold) } }
     @Published var editorObfuscationStyle: ObfuscationStyle {
@@ -89,6 +117,8 @@ final class Preferences: ObservableObject {
             Keys.saveFolderPath: Preferences.defaultSaveFolder,
             Keys.imageFormat: ImageFormat.png.rawValue,
             Keys.filenamePrefix: "Screenshot",
+            Keys.editorPresentation: EditorPresentation.mainWindow.rawValue,
+            Keys.libraryRetention: LibraryRetention.forever.rawValue,
             Keys.playSound: true,
             Keys.showConfirmation: true,
             Keys.showMagnifier: true,
@@ -98,6 +128,8 @@ final class Preferences: ObservableObject {
             Keys.editorFontSize: 24.0,
             Keys.editorTextBackground: true,
             Keys.editorTextBold: true,
+            Keys.editorHighlighterColor: "#FFCC00FF",
+            Keys.editorHighlighterWidth: 18.0,
             Keys.editorObfuscationStyle: ObfuscationStyle.pixelate.rawValue,
             Keys.editorObfuscationStrength: Double(Obfuscation.defaultStrength),
         ])
@@ -108,6 +140,8 @@ final class Preferences: ObservableObject {
         saveFolderPath = defaults.string(forKey: Keys.saveFolderPath) ?? Preferences.defaultSaveFolder
         imageFormat = ImageFormat(rawValue: defaults.string(forKey: Keys.imageFormat) ?? "") ?? .png
         filenamePrefix = defaults.string(forKey: Keys.filenamePrefix) ?? "Screenshot"
+        editorPresentation = EditorPresentation(rawValue: defaults.string(forKey: Keys.editorPresentation) ?? "") ?? .mainWindow
+        libraryRetention = LibraryRetention(rawValue: defaults.string(forKey: Keys.libraryRetention) ?? "") ?? .forever
         playSound = defaults.bool(forKey: Keys.playSound)
         showConfirmation = defaults.bool(forKey: Keys.showConfirmation)
         showMagnifier = defaults.bool(forKey: Keys.showMagnifier)
@@ -118,6 +152,8 @@ final class Preferences: ObservableObject {
         editorFontSize = defaults.double(forKey: Keys.editorFontSize)
         editorTextBackground = defaults.bool(forKey: Keys.editorTextBackground)
         editorTextBold = defaults.bool(forKey: Keys.editorTextBold)
+        editorHighlighterColor = NSColor(hexString: defaults.string(forKey: Keys.editorHighlighterColor) ?? "") ?? .systemYellow
+        editorHighlighterWidth = defaults.double(forKey: Keys.editorHighlighterWidth)
         editorObfuscationStyle = ObfuscationStyle(rawValue: defaults.string(forKey: Keys.editorObfuscationStyle) ?? "")
             ?? .pixelate
         editorObfuscationStrength = min(max(defaults.double(forKey: Keys.editorObfuscationStrength),
@@ -193,6 +229,8 @@ final class Preferences: ObservableObject {
         static let imageFormat = "imageFormat"
         static let filenamePrefix = "filenamePrefix"
         static let playSound = "playSound"
+        static let editorPresentation = "editorPresentation"
+        static let libraryRetention = "libraryRetention"
         static let showConfirmation = "showConfirmation"
         static let showMagnifier = "showMagnifier"
         static let hotkeys = "hotkeys.v1"
@@ -202,6 +240,8 @@ final class Preferences: ObservableObject {
         static let editorFontSize = "editor.fontSize"
         static let editorTextBackground = "editor.textBackground"
         static let editorTextBold = "editor.textBold"
+        static let editorHighlighterColor = "editor.highlighterColor"
+        static let editorHighlighterWidth = "editor.highlighterWidth"
         static let editorObfuscationStyle = "editor.obfuscationStyle"
         static let editorObfuscationStrength = "editor.obfuscationStrength"
         static let firstLaunchDone = "firstLaunchDone"
