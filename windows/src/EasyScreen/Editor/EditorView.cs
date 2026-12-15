@@ -55,6 +55,7 @@ internal sealed class EditorView : UserControl
     public EditorDocument Document { get; }
     public EditorState State => Document.State;
     public EditorCanvas Canvas => _canvas;
+    internal BarControl Toolbar => _toolbar;
     public bool ShowLibraryButton { get; }
 
     /// <summary>"‹ Library" or Esc with nothing selected.</summary>

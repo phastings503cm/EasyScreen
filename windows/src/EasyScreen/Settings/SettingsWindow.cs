@@ -173,6 +173,7 @@ internal sealed class SettingsWindow : Form
         var label = new Label
         {
             Text = title,
+            UseMnemonic = false, // "Editor & library" keeps its ampersand
             AutoSize = true,
             Font = new Font(Font.FontFamily, 10.5f, FontStyle.Bold),
             Margin = new Padding(0, _layout.RowCount == 0 ? 4 : 16, 0, 6),
@@ -185,7 +186,7 @@ internal sealed class SettingsWindow : Form
     private void Row(string label, Control control)
     {
         if (label.Length > 0)
-            _layout.Controls.Add(new Label { Text = label, AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(3, 6, 6, 3) }, 0, _layout.RowCount);
+            _layout.Controls.Add(new Label { Text = label, UseMnemonic = false, AutoSize = true, Anchor = AnchorStyles.Right, Margin = new Padding(3, 6, 6, 3) }, 0, _layout.RowCount);
         control.Anchor = AnchorStyles.Left;
         _layout.Controls.Add(control, 1, _layout.RowCount);
         _layout.RowCount++;

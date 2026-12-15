@@ -47,6 +47,11 @@ internal sealed class BarControl : Control
     {
         base.OnHandleCreated(e);
         Height = (int)Math.Round(_logicalHeight * UiScale);
+        // Items set before the handle existed couldn't be measured, and at 100 %
+        // scaling the height above doesn't change (so no OnResize follows): lay
+        // them out now or the bar stays blank until the window is resized.
+        PerformLayoutItems();
+        Invalidate();
     }
 
     protected override void OnDpiChangedAfterParent(EventArgs e)

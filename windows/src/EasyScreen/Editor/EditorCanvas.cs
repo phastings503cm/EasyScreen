@@ -527,6 +527,9 @@ internal sealed class EditorCanvas : ScrollableControl
 
     public bool IsEditingText => Interaction.IsEditingText;
 
+    /// <summary>The text box shown while typing into a text annotation (the self-test types into it).</summary>
+    internal TextBox InlineEditor => _textBox;
+
     private void ShowTextEditor(Guid id, bool selectAll)
     {
         if (State.Find(id)?.TextBox is not { } box) return;

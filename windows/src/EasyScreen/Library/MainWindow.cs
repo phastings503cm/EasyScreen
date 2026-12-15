@@ -42,6 +42,7 @@ internal sealed class MainWindow : Form
 
     public EditorView? Editor => _editor;
     public LibraryGrid Grid => _grid;
+    internal BarControl Header => _header;
 
     private IEnumerable<BarItem> HeaderItems()
     {

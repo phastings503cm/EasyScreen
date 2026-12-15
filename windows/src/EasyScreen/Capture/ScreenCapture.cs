@@ -31,18 +31,33 @@ internal static class ScreenCapture
     /// <summary>Copies the pixels of <paramref name="bounds"/> (virtual-screen coordinates).</summary>
     public static Bitmap CaptureRect(Rectangle bounds)
     {
-        var bitmap = new Bitmap(Math.Max(1, bounds.Width), Math.Max(1, bounds.Height), PixelFormat.Format32bppArgb);
-        using var g = Graphics.FromImage(bitmap);
-        try
+        int width = Math.Max(1, bounds.Width), height = Math.Max(1, bounds.Height);
+        var bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bitmap))
         {
-            g.CopyFromScreen(bounds.Location, Point.Empty, bounds.Size, CopyPixelOperation.SourceCopy | CopyPixelOperation.CaptureBlt);
-        }
-        catch (System.ComponentModel.Win32Exception)
-        {
+            // BitBlt straight from the screen DC. Graphics.CopyFromScreen can't be
+            // used: it rejects SRCCOPY | CAPTUREBLT, and CAPTUREBLT is what
+            // includes layered (translucent / tooltip) windows in the capture.
+            bool copied = false;
+            IntPtr destination = g.GetHdc();
+            IntPtr screen = NativeMethods.GetDC(IntPtr.Zero);
+            try
+            {
+                if (screen != IntPtr.Zero)
+                {
+                    copied = NativeMethods.BitBlt(destination, 0, 0, width, height, screen, bounds.X, bounds.Y,
+                                                  NativeMethods.SRCCOPY | NativeMethods.CAPTUREBLT);
+                }
+            }
+            finally
+            {
+                if (screen != IntPtr.Zero) NativeMethods.ReleaseDC(IntPtr.Zero, screen);
+                g.ReleaseHdc(destination);
+            }
             // Secure desktop (UAC prompt, lock screen): nothing can be captured.
-            g.Clear(Color.Black);
+            if (!copied) g.Clear(Color.Black);
         }
-        // Screen pixels are opaque; make sure alpha is too (some drivers leave it 0).
+        // Screen pixels are opaque; make sure alpha is too (GDI leaves it 0).
         return ForceOpaque(bitmap);
     }
 

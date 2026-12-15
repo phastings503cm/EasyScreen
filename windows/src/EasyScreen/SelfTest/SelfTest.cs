@@ -119,6 +119,13 @@ internal static class SelfTestRunner
         } while (DateTime.UtcNow < until);
     }
 
+    /// <summary>True when every visible item of <paramref name="bar"/> has been given room to paint in.</summary>
+    private static bool LaidOut(BarControl bar)
+    {
+        var items = bar.Items.Where(i => i.IsVisible).ToList();
+        return items.Count > 0 && items.All(i => i.IsFlexible || i.Bounds.Width > 0);
+    }
+
     private static Bitmap Snapshot(Control control)
     {
         Pump();
@@ -333,6 +340,7 @@ internal static class SelfTestRunner
         try
         {
             ShowHidden(window);
+            Check(LaidOut(window.View.Toolbar), "the editor window's toolbar lays out its buttons");
             var state = document.State;
             state.Tool = EditorTool.Select;
             state.SelectedId = state.Annotations.First(a => a.Step?.Number == 2).Id;
@@ -350,7 +358,9 @@ internal static class SelfTestRunner
             // Typing into a new text box uses the inline editor.
             state.Tool = EditorTool.Text;
             window.View.Canvas.Interaction.BeginNewText(new PointD(420, 250));
-            window.View.Canvas.Interaction.UpdateEditingText("Typing…");
+            var inline = window.View.Canvas.InlineEditor;
+            Check(inline.Visible, "starting a text box shows the inline text editor");
+            inline.Text = "Typing…";
             using (var shot = Snapshot(window)) Save(shot, "editor-typing.png");
             window.View.Canvas.Interaction.CommitTextEditing();
             Check(state.Annotations.Any(a => a.TextBox?.Text == "Typing…"), "typed text becomes a text annotation");
@@ -380,6 +390,7 @@ internal static class SelfTestRunner
             ShowHidden(main);
             main.Grid.Rebuild();
             Pump(300);
+            Check(LaidOut(main.Header), "the library header lays out its buttons");
             using (var shot = Snapshot(main)) Save(shot, "library-window.png");
             Check(App.Library.Items.Count >= 4, $"library lists the screenshots ({App.Library.Items.Count})");
 
