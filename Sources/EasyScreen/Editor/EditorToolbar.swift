@@ -30,7 +30,20 @@ struct EditorToolbar: View {
         NSColor(srgbRed: 1.00, green: 1.00, blue: 1.00, alpha: 1), // white
     ]
 
+    static let toolRowHeight: CGFloat = 46
+    static let styleRowHeight: CGFloat = 38
+    static let height: CGFloat = toolRowHeight + 1 + styleRowHeight
+
     var body: some View {
+        VStack(spacing: 0) {
+            toolRow
+            Divider()
+            styleRow
+        }
+        .controlSize(.regular)
+    }
+
+    private var toolRow: some View {
         HStack(spacing: 10) {
             if let showLibrary = actions.showLibrary {
                 Button(action: showLibrary) {
@@ -40,6 +53,23 @@ struct EditorToolbar: View {
                 divider
             }
             toolPicker
+            Spacer(minLength: 6)
+            historyButtons
+            outputButtons
+        }
+        .padding(.horizontal, 12)
+        .frame(height: Self.toolRowHeight)
+    }
+
+    /// Style controls for whatever is being drawn or is selected.
+    private var styleRow: some View {
+        HStack(spacing: 10) {
+            Text(model.styleBarTitle)
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(model.selected != nil ? Color.accentColor : Color.secondary)
+                .lineLimit(1)
+                .frame(minWidth: 112, alignment: .leading)
+                .accessibilityIdentifier("styleBarTitle")
             divider
             if !model.showsObfuscationControls && !model.showsTextEditHint {
                 colorRow
@@ -47,12 +77,19 @@ struct EditorToolbar: View {
             }
             styleControls
             Spacer(minLength: 6)
-            historyButtons
-            outputButtons
+            if model.selected != nil {
+                Button(role: .destructive) {
+                    model.deleteSelected()
+                    actions.refocus()
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+                .buttonStyle(.borderless)
+                .help("Delete the selected annotation (⌫)")
+            }
         }
         .padding(.horizontal, 12)
-        .frame(height: 50)
-        .controlSize(.regular)
+        .frame(height: Self.styleRowHeight)
     }
 
     private var divider: some View {
@@ -113,21 +150,30 @@ struct EditorToolbar: View {
             obfuscationControls
         } else if model.showsTextEditHint {
             textEditHint
+        } else if model.showsStepControls {
+            stepControls
         } else if model.showsTextControls {
             HStack(spacing: 6) {
+                fontMenu
                 Image(systemName: "textformat.size").foregroundStyle(.secondary)
                 Slider(value: Binding(get: { Double(model.fontSize) }, set: { model.fontSize = CGFloat($0.rounded()) }),
-                       in: 6...120)
-                    .frame(width: 80)
+                       in: 6...200)
+                    .frame(width: 90)
+                    .help("Font size (or drag a corner of the selected text)")
                 Text("\(Int(model.fontSize))")
                     .monospacedDigit()
-                    .frame(width: 24, alignment: .leading)
+                    .frame(width: 26, alignment: .leading)
                     .foregroundStyle(.secondary)
                 Toggle(isOn: $model.textBold) {
                     Image(systemName: "bold")
                 }
                 .toggleStyle(.button)
                 .help("Bold")
+                Toggle(isOn: $model.textItalic) {
+                    Image(systemName: "italic")
+                }
+                .toggleStyle(.button)
+                .help("Italic")
                 if model.selectionReplacesText {
                     ColorPicker("", selection: Binding(
                         get: { Color(nsColor: model.textBackgroundColor) },
@@ -152,18 +198,104 @@ struct EditorToolbar: View {
                 }
             }
         } else {
-            HStack(spacing: 6) {
-                Image(systemName: model.editsHighlighterStyle ? "highlighter" : "lineweight").foregroundStyle(.secondary)
-                Slider(value: Binding(get: { Double(model.activeLineWidth) },
-                                      set: { model.activeLineWidth = CGFloat($0.rounded()) }),
-                       in: model.activeLineWidthRange)
-                    .frame(width: 100)
-                Text("\(Int(model.activeLineWidth))")
-                    .monospacedDigit()
-                    .frame(width: 22, alignment: .leading)
-                    .foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                if model.showsHighlighterModePicker {
+                    Picker("", selection: $model.highlighterMode) {
+                        ForEach(HighlighterMode.allCases) { mode in
+                            Label(mode.title, systemImage: mode == .pen ? "highlighter" : "rectangle.fill")
+                                .tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .help("Pen draws a freehand stroke; Box highlights a rectangle (press H to switch)")
+                }
+                if model.showsLineWidthControl {
+                    HStack(spacing: 6) {
+                        Image(systemName: model.editsHighlighterStyle ? "highlighter" : "lineweight").foregroundStyle(.secondary)
+                        Slider(value: Binding(get: { Double(model.activeLineWidth) },
+                                              set: { model.activeLineWidth = CGFloat($0.rounded()) }),
+                               in: model.activeLineWidthRange)
+                            .frame(width: 100)
+                        Text("\(Int(model.activeLineWidth))")
+                            .monospacedDigit()
+                            .frame(width: 22, alignment: .leading)
+                            .foregroundStyle(.secondary)
+                    }
+                    .help(model.editsHighlighterStyle ? "Highlighter width (hold Shift for a straight line)" : "Line thickness")
+                } else if model.editsHighlighterStyle {
+                    Text("Drag to highlight an area · Shift for a square").foregroundStyle(.secondary).lineLimit(1)
+                }
             }
-            .help(model.editsHighlighterStyle ? "Highlighter width (hold Shift for a straight line)" : "Line thickness")
+        }
+    }
+
+    /// Font family menu shared by text and number badges.
+    private var fontMenu: some View {
+        Menu {
+            Picker("System", selection: $model.fontName) {
+                ForEach(AnnotationFont.systemVariants, id: \.self) { name in
+                    Text(AnnotationFont.displayName(name)).tag(name)
+                }
+            }
+            .pickerStyle(.inline)
+            Picker("Popular", selection: $model.fontName) {
+                ForEach(AnnotationFont.availableFeatured, id: \.self) { name in
+                    Text(name).tag(name)
+                }
+            }
+            .pickerStyle(.inline)
+            Menu("All Fonts") {
+                Picker("All Fonts", selection: $model.fontName) {
+                    ForEach(AnnotationFont.allFamilies, id: \.self) { name in
+                        Text(name).tag(name)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+        } label: {
+            Text(AnnotationFont.displayName(model.fontName, maxLength: 18))
+                .lineLimit(1)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Font: \(AnnotationFont.displayName(model.fontName))")
+    }
+
+    private var stepControls: some View {
+        HStack(spacing: 8) {
+            fontMenu
+            Image(systemName: "circle.circle").foregroundStyle(.secondary)
+            Slider(value: Binding(get: { Double(model.stepSize) }, set: { model.stepSize = CGFloat($0.rounded()) }),
+                   in: Double(StepMarker.sizeRange.lowerBound)...Double(StepMarker.sizeRange.upperBound))
+                .frame(width: 90)
+                .help("Badge size (or drag a corner of the selected badge)")
+            Text("\(Int(model.stepSize))")
+                .monospacedDigit()
+                .frame(width: 26, alignment: .leading)
+                .foregroundStyle(.secondary)
+            Divider().frame(height: 18)
+            if let marker = model.selected?.stepMarker {
+                Stepper(value: Binding(get: { marker.number }, set: { model.setSelectedStepNumber($0) }), in: 1...999) {
+                    Text("Number \(marker.number)").monospacedDigit()
+                }
+                .help("Change this badge's number")
+            } else {
+                Stepper(value: Binding(get: { model.nextStepNumber }, set: { model.setNextStepNumber($0) }), in: 1...999) {
+                    Text("Next: \(model.nextStepNumber)").monospacedDigit()
+                }
+                .help("The number the next click places; each click counts up from there")
+            }
+            Button {
+                model.renumberSteps()
+                actions.refocus()
+            } label: {
+                Label("Renumber", systemImage: "list.number")
+            }
+            .disabled(model.stepCount == 0)
+            .help("Number all badges 1, 2, 3… in the order they were placed")
         }
     }
 

@@ -25,7 +25,7 @@ extension Obfuscation: Codable {
 
 extension Annotation.TextBox: Codable {
     private enum CodingKeys: String, CodingKey {
-        case origin, string, fontSize, hasBackground, backgroundColor, isBold, replacing
+        case origin, string, fontSize, hasBackground, backgroundColor, isBold, isItalic, fontName, replacing
     }
 
     init(from decoder: Decoder) throws {
@@ -36,6 +36,8 @@ extension Annotation.TextBox: Codable {
                   hasBackground: try c.decode(Bool.self, forKey: .hasBackground),
                   backgroundColor: NSColor(hexString: try c.decode(String.self, forKey: .backgroundColor)) ?? .white,
                   isBold: try c.decodeIfPresent(Bool.self, forKey: .isBold) ?? true,
+                  isItalic: try c.decodeIfPresent(Bool.self, forKey: .isItalic) ?? false,
+                  fontName: try c.decodeIfPresent(String.self, forKey: .fontName) ?? AnnotationFont.system,
                   replacing: try c.decodeIfPresent(CGRect.self, forKey: .replacing))
     }
 
@@ -47,17 +49,39 @@ extension Annotation.TextBox: Codable {
         try c.encode(hasBackground, forKey: .hasBackground)
         try c.encode(backgroundColor.hexString, forKey: .backgroundColor)
         try c.encode(isBold, forKey: .isBold)
+        try c.encode(isItalic, forKey: .isItalic)
+        try c.encode(fontName, forKey: .fontName)
         try c.encodeIfPresent(replacing, forKey: .replacing)
+    }
+}
+
+extension StepMarker: Codable {
+    private enum CodingKeys: String, CodingKey { case center, number, size, fontName }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(center: try c.decode(CGPoint.self, forKey: .center),
+                  number: try c.decode(Int.self, forKey: .number),
+                  size: try c.decodeIfPresent(CGFloat.self, forKey: .size) ?? StepMarker.defaultSize,
+                  fontName: try c.decodeIfPresent(String.self, forKey: .fontName) ?? AnnotationFont.system)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(center, forKey: .center)
+        try c.encode(number, forKey: .number)
+        try c.encode(size, forKey: .size)
+        try c.encode(fontName, forKey: .fontName)
     }
 }
 
 extension Annotation: Codable {
     private enum CodingKeys: String, CodingKey {
-        case id, type, color, lineWidth, rect, from, to, text, obfuscation, points
+        case id, type, color, lineWidth, rect, from, to, text, obfuscation, points, step
     }
 
     private enum KindType: String, Codable {
-        case rectangle, ellipse, arrow, text, obfuscate, highlight
+        case rectangle, ellipse, arrow, text, obfuscate, highlight, highlightRect, step
     }
 
     init(from decoder: Decoder) throws {
@@ -70,6 +94,8 @@ extension Annotation: Codable {
         case .text: kind = .text(try c.decode(TextBox.self, forKey: .text))
         case .obfuscate: kind = .obfuscate(try c.decode(Obfuscation.self, forKey: .obfuscation))
         case .highlight: kind = .highlight(try c.decode([CGPoint].self, forKey: .points))
+        case .highlightRect: kind = .highlightRect(try c.decode(CGRect.self, forKey: .rect))
+        case .step: kind = .step(try c.decode(StepMarker.self, forKey: .step))
         }
         self.init(id: try c.decode(UUID.self, forKey: .id),
                   kind: kind,
@@ -102,6 +128,12 @@ extension Annotation: Codable {
         case .highlight(let points):
             try c.encode(KindType.highlight, forKey: .type)
             try c.encode(points, forKey: .points)
+        case .highlightRect(let r):
+            try c.encode(KindType.highlightRect, forKey: .type)
+            try c.encode(r, forKey: .rect)
+        case .step(let marker):
+            try c.encode(KindType.step, forKey: .type)
+            try c.encode(marker, forKey: .step)
         }
     }
 }

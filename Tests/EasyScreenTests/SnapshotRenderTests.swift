@@ -167,6 +167,73 @@ final class SnapshotRenderTests: XCTestCase {
         window.close()
     }
 
+    func testRenderNumbersFontsAndHighlightBox() throws {
+        let size = CGSize(width: 760, height: 380), scale: CGFloat = 2
+        let image = Self.invoiceScreenshot(size: size, scale: scale)
+        let controller = Self.makeEditorWindow(CapturedImage(image: image, scale: scale, date: Date()))
+        let model = controller.model
+        let window = try XCTUnwrap(controller.window)
+        window.setContentSize(NSSize(width: 1040, height: 560))
+
+        // Highlight boxes over two lines.
+        model.highlighterColor = NSColor(srgbRed: 1, green: 0.8, blue: 0, alpha: 1)
+        model.add(Annotation(kind: .highlightRect(CGRect(x: 50, y: 130, width: 215, height: 34)),
+                             color: model.highlighterColor, lineWidth: 0))
+        model.add(Annotation(kind: .highlightRect(CGRect(x: 50, y: 220, width: 330, height: 34)),
+                             color: NSColor(srgbRed: 0.45, green: 0.95, blue: 0.55, alpha: 1), lineWidth: 0))
+
+        // Numbered steps, placed the way clicks would place them.
+        model.color = NSColor(hexString: "#FF3B30FF")!
+        model.stepSize = 34
+        model.fontName = AnnotationFont.system
+        for point in [CGPoint(x: 290, y: 147), CGPoint(x: 400, y: 192), CGPoint(x: 410, y: 237)] {
+            model.add(model.makeStep(at: point))
+        }
+        model.setNextStepNumber(12)
+        model.color = NSColor(hexString: "#007AFFFF")!
+        model.stepSize = 44
+        model.fontName = AnnotationFont.rounded
+        model.add(model.makeStep(at: CGPoint(x: 660, y: 310)))
+
+        // Text in a different font, italic.
+        model.color = NSColor(hexString: "#AF52DEFF")!
+        let text = Annotation(kind: .text(Annotation.TextBox(origin: CGPoint(x: 470, y: 130), string: "Check these first",
+                                                             fontSize: 26, hasBackground: false, backgroundColor: .white,
+                                                             isBold: true, isItalic: true, fontName: "Georgia")),
+                              color: model.color, lineWidth: 0)
+        model.add(text)
+
+        let rendered = try XCTUnwrap(model.renderImage())
+        let data = try XCTUnwrap(ImageOutput.data(for: rendered, scale: scale, format: .png))
+        try data.write(to: outputDir.appendingPathComponent("numbers-export.png"))
+
+        model.selectedID = nil
+        model.tool = .step
+        window.contentView?.layoutSubtreeIfNeeded()
+        try save(try XCTUnwrap(window.contentView), name: "numbers-tool")
+
+        model.tool = .select
+        model.selectedID = model.annotations.first { $0.stepMarker?.number == 12 }?.id
+        window.contentView?.layoutSubtreeIfNeeded()
+        try save(try XCTUnwrap(window.contentView), name: "numbers-selected")
+
+        model.selectedID = text.id
+        window.contentView?.layoutSubtreeIfNeeded()
+        try save(try XCTUnwrap(window.contentView), name: "text-selected-font")
+
+        model.selectedID = nil
+        model.tool = .highlighter
+        model.highlighterMode = .box
+        window.contentView?.layoutSubtreeIfNeeded()
+        try save(try XCTUnwrap(window.contentView), name: "highlighter-box-tool")
+
+        model.selectedID = model.annotations[0].id
+        window.contentView?.layoutSubtreeIfNeeded()
+        try save(try XCTUnwrap(window.contentView), name: "highlight-box-selected")
+        model.exportedChangeCount = model.changeCount
+        window.close()
+    }
+
     /// A made-up invoice with sensitive-looking details.
     static func invoiceScreenshot(size: CGSize, scale: CGFloat) -> CGImage {
         let ctx = CGContext(data: nil, width: Int(size.width * scale), height: Int(size.height * scale),
@@ -232,6 +299,8 @@ final class SnapshotRenderTests: XCTestCase {
         let mark = Annotation(kind: .highlight([CGPoint(x: 52, y: 237), CGPoint(x: 160, y: 238), CGPoint(x: 330, y: 237)]),
                               color: NSColor(srgbRed: 0.4, green: 0.95, blue: 0.5, alpha: 1), lineWidth: 26)
         model.add(mark)
+        model.color = NSColor(hexString: "#FF3B30FF")!
+        model.lineWidth = 4
         model.add(model.makeAnnotation(.rectangle(CGRect(x: 520, y: 20, width: 200, height: 52))))
         library.saveEdits(for: newest.id, annotations: model.annotations, rendered: model.renderImage())
         library.flush()
@@ -263,6 +332,7 @@ final class SnapshotRenderTests: XCTestCase {
         editorWindow.contentViewController = editor
         editorWindow.setContentSize(NSSize(width: 1180, height: 640))
         editor.model.tool = .highlighter
+        editor.model.highlighterMode = .pen
         editor.fitAndFocus()
         editorWindow.contentView?.layoutSubtreeIfNeeded()
         try save(try XCTUnwrap(editorWindow.contentView), name: "library-editor-highlighter")
