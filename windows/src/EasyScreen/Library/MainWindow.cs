@@ -188,8 +188,10 @@ internal sealed class EditorWindow : Form
         float s = NativeMethods.DpiForPoint(Cursor.Position) / 96f;
         var area = Screen.FromPoint(Cursor.Position).WorkingArea;
         var canvas = document.State.CanvasSize;
-        int width = (int)Math.Clamp(canvas.Width * s + 80 * s, 1000 * s, area.Width * 0.88);
-        int height = (int)Math.Clamp(canvas.Height * s + 190 * s, 600 * s, area.Height * 0.9);
+        // Fit the screenshot, but on small screens (where the preferred minimum
+        // is larger than the screen allows) the screen wins.
+        int width = (int)Fit(canvas.Width * s + 80 * s, 1000 * s, area.Width * 0.88);
+        int height = (int)Fit(canvas.Height * s + 190 * s, 600 * s, area.Height * 0.9);
         width = Math.Min(width, area.Width);
         height = Math.Min(height, area.Height);
         Bounds = new Rectangle(area.X + (area.Width - width) / 2, area.Y + (area.Height - height) / 2, width, height);
@@ -206,6 +208,9 @@ internal sealed class EditorWindow : Form
     public Guid? LibraryId => View.LibraryId;
 
     private void UpdateTitle() => Text = $"{View.Document.Title} — EasyScreen";
+
+    /// <summary><paramref name="value"/> kept within [min, max]; when min exceeds max (a small screen), max wins.</summary>
+    internal static double Fit(double value, double min, double max) => Math.Min(Math.Max(value, Math.Min(min, max)), max);
 
     protected override void OnShown(EventArgs e)
     {
