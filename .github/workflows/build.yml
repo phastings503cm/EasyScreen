@@ -1,25 +1,104 @@
 name: Build & Release
 
+# Every push and pull request builds and tests the macOS and Windows apps.
+# A push to main also releases: the next version is worked out from the
+# commits since the last tag (scripts/next-version.sh), the tag is created and
+# a GitHub Release is published with the DMG and the Windows installers.
+# Put "[skip release]" in a commit message to push to main without releasing.
+# Pushing a vX.Y.Z tag yourself releases that exact version.
+
 on:
   push:
     branches: [main]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      bump:
+        description: Version bump for the release
+        type: choice
+        options: [auto, patch, minor, major]
+        default: auto
+      release:
+        description: Publish a release (main only)
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  # Never cancel a release half-way; superseded PR builds can go.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
-    name: Build DMG (Apple Silicon)
+  version:
+    name: Work out the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      release: ${{ steps.version.outputs.release }}
+      build_number: ${{ github.run_number }}
+    steps:
+      - name: Check out (with tags)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Decide version and whether to release
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          BUMP: ${{ github.event.inputs.bump || 'auto' }}
+          WANT_RELEASE: ${{ github.event.inputs.release || 'true' }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          release=false
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+            release=true
+          elif [[ "$GITHUB_REF" == "refs/heads/main" && ( "$EVENT" == "push" || "$EVENT" == "workflow_dispatch" ) ]]; then
+            version="$(scripts/next-version.sh "$BUMP")"
+            last_tag="$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1)"
+            since="$(git rev-list --count "${last_tag:+$last_tag..}HEAD")"
+            if [[ "$WANT_RELEASE" != "true" ]]; then
+              echo "Release not requested."
+            elif [[ "$HEAD_MESSAGE" == *"[skip release]"* || "$HEAD_MESSAGE" == *"[no release]"* ]]; then
+              echo "Commit asked to skip the release."
+            elif [[ -n "$(git tag --points-at HEAD --list 'v*')" ]]; then
+              echo "HEAD is already tagged: $(git tag --points-at HEAD --list 'v*' | xargs)."
+            elif [[ "$since" == "0" ]]; then
+              echo "No commits since $last_tag."
+            else
+              release=true
+            fi
+          else
+            version="0.0.${GITHUB_RUN_NUMBER}"
+          fi
+          if [[ "$release" != "true" && "$GITHUB_REF_TYPE" != "tag" ]]; then
+            # Builds that aren't released get a version that can't be confused with one.
+            version="0.0.${GITHUB_RUN_NUMBER}"
+          fi
+          {
+            echo "version=$version"
+            echo "tag=v$version"
+            echo "release=$release"
+          } >> "$GITHUB_OUTPUT"
+          printf '### EasyScreen %s\nRelease: **%s**\n' "$version" "$release" >> "$GITHUB_STEP_SUMMARY"
+          echo "EasyScreen $version (release: $release)"
+
+  macos:
+    name: macOS DMG (Apple Silicon)
+    needs: version
     # GitHub's macOS 15 runners are Apple Silicon (arm64).
     runs-on: macos-15
     env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build_number }}
+      RELEASE: ${{ needs.version.outputs.release }}
       BUNDLE_ID: io.github.phastings503cm.EasyScreen
       # Signing certificate (.p12, base64). A self-signed certificate keeps the
       # app's identity stable so macOS remembers Screen Recording permission
@@ -34,7 +113,7 @@ jobs:
 
     steps:
       - name: Check out
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Toolchain
         run: |
@@ -42,17 +121,7 @@ jobs:
           uname -m
           xcodebuild -version
           swift --version
-
-      - name: Determine version
-        run: |
-          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            VERSION="${GITHUB_REF_NAME#v}"
-          else
-            VERSION="0.0.${GITHUB_RUN_NUMBER}"
-          fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "BUILD_NUMBER=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
-          echo "Building EasyScreen $VERSION ($GITHUB_RUN_NUMBER)"
+          echo "Building EasyScreen $VERSION ($BUILD_NUMBER)"
 
       - name: Run tests
         run: swift test
@@ -68,6 +137,7 @@ jobs:
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          # shellcheck disable=SC2046 # one argument per existing keychain
           security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
           rm "$RUNNER_TEMP/cert.p12"
           # Use the named identity if given (Developer ID), otherwise the
@@ -84,9 +154,9 @@ jobs:
           echo "SIGN_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
       - name: Require signing for releases
-        if: github.ref_type == 'tag' && env.SIGN_IDENTITY == ''
+        if: env.RELEASE == 'true' && env.SIGN_IDENTITY == ''
         run: |
-          echo "::error::Tagged releases must be signed so macOS keeps Screen Recording permission across updates. Add the MACOS_CERTIFICATE_P12 and MACOS_CERTIFICATE_PASSWORD secrets (see README)."
+          echo "::error::Releases must be signed so macOS keeps Screen Recording permission across updates. Add the MACOS_CERTIFICATE_P12 and MACOS_CERTIFICATE_PASSWORD secrets (see README)."
           exit 1
 
       - name: Build EasyScreen.app (arm64)
@@ -103,47 +173,171 @@ jobs:
             --password "$APPLE_APP_PASSWORD" --wait
           xcrun stapler staple "$DMG"
           shasum -a 256 "$DMG" | sed "s#build/##" > "$DMG.sha256"
+          echo "NOTARIZED=true" >> "$GITHUB_ENV"
 
-      - name: Upload build artifact
-        uses: actions/upload-artifact@v6
+      - name: Record Gatekeeper status
+        run: echo "${NOTARIZED:-false}" > build/notarized.txt
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v7
         with:
-          name: EasyScreen-${{ env.VERSION }}-arm64
+          name: EasyScreen-${{ env.VERSION }}-macos
           path: |
             build/EasyScreen-*.dmg
             build/EasyScreen-*.dmg.sha256
+            build/notarized.txt
           if-no-files-found: error
 
-      - name: Publish GitHub release
-        if: github.ref_type == 'tag'
-        env:
-          GH_TOKEN: ${{ github.token }}
+  windows:
+    name: Windows (x64 + ARM64)
+    needs: version
+    runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "1"
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Toolchain
         run: |
-          DMG="build/EasyScreen-${VERSION}-arm64.dmg"
-          if [[ -n "${SIGN_IDENTITY:-}" && -n "${APPLE_ID:-}" ]]; then
+          dotnet --info
+          [System.Environment]::OSVersion.VersionString
+          "Building EasyScreen $env:VERSION"
+
+      - name: Run tests
+        run: dotnet test windows/tests/EasyScreen.Core.Tests -c Release --logger "console;verbosity=normal"
+
+      - name: Install Inno Setup
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if (-not $iscc -and -not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y --no-progress
+          }
+
+      - name: Build x64
+        run: ./windows/scripts/build.ps1 -Version $env:VERSION -Runtime win-x64
+
+      - name: Build ARM64
+        run: ./windows/scripts/build.ps1 -Version $env:VERSION -Runtime win-arm64
+
+      - name: Self-test (x64)
+        timeout-minutes: 10
+        run: |
+          $exe = Get-ChildItem windows/artifacts -Recurse -Filter EasyScreen.exe |
+            Where-Object { $_.FullName -match 'win-x64' } | Select-Object -First 1
+          if (-not $exe) { throw "EasyScreen.exe (win-x64) not found under windows/artifacts" }
+          $out = Join-Path $env:RUNNER_TEMP 'selftest'
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList @('--self-test', $out) -Wait -PassThru `
+            -RedirectStandardError (Join-Path $env:RUNNER_TEMP 'selftest-stderr.txt') `
+            -RedirectStandardOutput (Join-Path $env:RUNNER_TEMP 'selftest-stdout.txt')
+          Get-Content (Join-Path $env:RUNNER_TEMP 'selftest-stdout.txt') -ErrorAction SilentlyContinue
+          Get-Content (Join-Path $env:RUNNER_TEMP 'selftest-stderr.txt') -ErrorAction SilentlyContinue
+          Get-ChildItem $out -ErrorAction SilentlyContinue | Format-Table Name, Length
+          if ($p.ExitCode -ne 0) { throw "Self-test failed with exit code $($p.ExitCode)" }
+
+      - name: Upload self-test screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: selftest-windows-${{ env.VERSION }}
+          path: ${{ runner.temp }}/selftest
+          if-no-files-found: warn
+
+      - name: Upload Windows builds
+        uses: actions/upload-artifact@v7
+        with:
+          name: EasyScreen-${{ env.VERSION }}-windows
+          path: |
+            windows/artifacts/EasyScreen-*.zip
+            windows/artifacts/EasyScreen-*.exe
+            windows/artifacts/EasyScreen-*.sha256
+          if-no-files-found: error
+
+  release:
+    name: Tag & publish release
+    needs: [version, macos, windows]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TAG: ${{ needs.version.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Download builds
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: EasyScreen-${{ needs.version.outputs.version }}-*
+          merge-multiple: true
+
+      - name: Write release notes
+        run: |
+          set -euo pipefail
+          ls -la dist
+          DMG="EasyScreen-${VERSION}-arm64.dmg"
+          if [[ "$(cat dist/notarized.txt 2>/dev/null || echo false)" == "true" ]]; then
             GATEKEEPER="This build is signed and notarized — just open it."
           else
             GATEKEEPER="This build is not notarized by Apple. After copying it to Applications, open it once with **right-click → Open**, or go to **System Settings → Privacy & Security** and click **Open Anyway**. You can also run \`xattr -dr com.apple.quarantine /Applications/EasyScreen.app\`."
           fi
+          sha() { cut -d' ' -f1 "dist/$1.sha256" 2>/dev/null || echo "n/a"; }
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          ## Install
+          ## Mac (Apple Silicon, macOS 14 Sonoma or later)
 
-          1. Download **EasyScreen-${VERSION}-arm64.dmg** below (Apple Silicon Macs, macOS 14 Sonoma or later).
-          2. Open it and drag **EasyScreen** into **Applications**.
-          3. Launch EasyScreen from Applications. It lives in the menu bar and starts at login.
-          4. Allow **Screen Recording** when asked (System Settings → Privacy & Security → Screen & System Audio Recording), then relaunch.
+          1. Download **${DMG}**, open it and drag **EasyScreen** into **Applications**.
+          2. Launch EasyScreen from Applications. It lives in the menu bar and starts at login.
+          3. Allow **Screen Recording** when asked (System Settings → Privacy & Security → Screen & System Audio Recording), then relaunch.
 
           ${GATEKEEPER}
 
           Press **⇧⌘1** to capture a region.
 
-          SHA-256: \`$(cut -d' ' -f1 "$DMG.sha256")\`
-          EOF
+          ## Windows 10 / 11
 
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --clobber
+          - **Installer:** EasyScreen-${VERSION}-win-x64-setup.exe (most PCs) or EasyScreen-${VERSION}-win-arm64-setup.exe (ARM PCs such as Snapdragon laptops). Installs for your user only — no admin rights needed.
+          - **Portable:** the matching .zip — unzip anywhere and run EasyScreen.exe.
+
+          The Windows builds aren't code-signed yet, so SmartScreen may say "Windows protected your PC": click **More info → Run anyway**.
+          EasyScreen lives in the system tray (click ^ by the clock) and starts at login. Press **Ctrl+Shift+1** to capture a region.
+
+          ## Checksums (SHA-256)
+
+          | File | SHA-256 |
+          | --- | --- |
+          EOF
+          for f in dist/EasyScreen-*; do
+            name="$(basename "$f")"
+            [[ "$name" == *.sha256 ]] && continue
+            echo "| \`$name\` | \`$(sha "$name")\` |" >> "$RUNNER_TEMP/notes.md"
+          done
+          cat "$RUNNER_TEMP/notes.md"
+
+      - name: Create tag and release
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/EasyScreen-*.dmg dist/EasyScreen-*.exe dist/EasyScreen-*.zip dist/EasyScreen-*.sha256)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" \
+            # Creates the tag on this commit if it doesn't exist yet.
+            gh release create "$TAG" "${files[@]}" \
+              --target "$GITHUB_SHA" \
               --title "EasyScreen $VERSION" \
               --notes-file "$RUNNER_TEMP/notes.md" \
               --generate-notes
           fi
+          echo "Released https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" >> "$GITHUB_STEP_SUMMARY"

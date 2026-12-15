@@ -5,12 +5,12 @@
 <h1 align="center">EasyScreen</h1>
 
 <p align="center">
-  A free, open-source screenshot tool for Apple Silicon Macs.<br>
-  Lives in your menu bar · <b>⇧⌘1</b> to grab a region · annotate · copy, save, or both at once.
+  A free, open-source screenshot tool for Apple Silicon Macs and Windows.<br>
+  Lives in your menu bar (or system tray) · <b>⇧⌘1</b> / <b>Ctrl+Shift+1</b> to grab a region · annotate · copy, save, or both at once.
 </p>
 
 <p align="center">
-  <a href="https://github.com/phastings503cm/EasyScreen/releases/latest"><b>Download the latest DMG</b></a>
+  <a href="https://github.com/phastings503cm/EasyScreen/releases/latest"><b>Download the latest release</b></a> — DMG for Mac · installer or portable zip for Windows
 </p>
 
 ---
@@ -37,18 +37,28 @@
     tomorrow and move that arrow. Choose how long to keep screenshots: forever, 3 months, 1 month, 1 week or 1 day.
 - **Annotation editor**
   - Rectangles/squares, circles/ellipses, arrows, and text — **with or without a background label**
-  - **Highlighter**: a freehand marker that tints like a real one (text underneath stays crisp); hold Shift for a straight line
+  - **Numbered steps**: pick the Number tool and click — each click drops the next number (1, 2, 3…). Set the number the
+    next click uses, change any badge's number, or **Renumber** them all in order. Badges have their own size, font and colour
+  - **Highlighter** with two modes: **Pen**, a freehand marker that tints like a real one (Shift for a straight line), and
+    **Box**, which highlights a rectangular block you drag out. Either way the text underneath stays crisp
   - **Obfuscate** passwords, emails, faces or anything else: **pixelate**, **blur** or cover with a **solid** block. The effect is
     computed from the original pixels, so nothing underneath survives in the saved or copied image
   - **Edit Text**: EasyScreen finds the text in your screenshot (using Apple's on-device Vision framework). Click a word, or drag across
     several, and retype it — the original is painted over with the sampled background and the new text is set in a matching size,
     weight and colour
-  - Colour swatches + full colour picker, line thickness, font size, bold
-  - Select, move, resize and delete annotations; full undo/redo; zoom
+  - Colour swatches + full colour picker, line thickness, **font family**, font size, **bold** and *italic*
+  - **Everything you've placed stays editable**: select any annotation and the style bar shows *its* settings — change its colour,
+    thickness, font, size, number or highlight colour, drag its corner handles to resize it (corners of a text box scale the text),
+    move it, or delete it
+  - Full undo/redo; zoom
   - **Copy** (⌘C) or **Save** (⌘S) the annotated image; *Save As…* for anywhere else
 - **Custom keyboard shortcuts** for capture region, capture full screen, and opening settings.
 - Retina-aware: output keeps full resolution and the right DPI.
 - Built natively in Swift with ScreenCaptureKit. No dependencies, no analytics, no network access.
+
+![Numbered steps, highlight boxes and a custom font](docs/numbers.png)
+
+*Number badges placed with one click each, box highlights, and italic Georgia text. The style bar edits whatever is selected.*
 
 ![Library](docs/library.png)
 
@@ -60,7 +70,7 @@
 
 *Email pixelated, name blurred, card number blacked out, and the invoice number and status changed with Edit Text.*
 
-## Install
+## Install on a Mac
 
 1. Download `EasyScreen-<version>-arm64.dmg` from [Releases](https://github.com/phastings503cm/EasyScreen/releases/latest).
 2. Open the DMG and drag **EasyScreen** into **Applications**.
@@ -89,6 +99,25 @@ Fix it once:
 - Or remove EasyScreen from the list with the **–** button in System Settings, or run
   `tccutil reset ScreenCapture io.github.phastings503cm.EasyScreen`, then reopen EasyScreen.
 
+## Windows
+
+EasyScreen for Windows is a native app (C# / .NET 10, WinForms) with the same features: tray icon that starts at login,
+a frozen-screen region picker with window snapping, loupe and size readout, the same after-capture actions, the library
+window, and the same editor — shapes, arrows, text with fonts, numbered steps, Pen and Box highlighter, obfuscation and
+Edit Text (using Windows' built-in OCR).
+
+1. Download from [Releases](https://github.com/phastings503cm/EasyScreen/releases/latest):
+   - `EasyScreen-<version>-win-x64-setup.exe` for most PCs, or `…-win-arm64-setup.exe` for ARM PCs (e.g. Snapdragon laptops).
+     It installs for your user only, no admin rights needed.
+   - Or the matching `.zip` for a portable copy: unzip anywhere and run `EasyScreen.exe`.
+2. The Windows builds aren't code-signed yet, so SmartScreen may say *Windows protected your PC*: click **More info → Run anyway**.
+3. EasyScreen sits in the system tray (click **^** next to the clock if you don't see it). Press **Ctrl+Shift+1** to capture a region.
+
+**Requirements:** Windows 10 (version 2004 or later) or Windows 11, x64 or ARM64. Everything is bundled; no .NET install needed.
+
+On Windows the shortcuts use **Ctrl** where the Mac uses **⌘** (Ctrl+C copy, Ctrl+S save, Ctrl+Z undo, Ctrl+Y redo), and the
+editor's single-letter tool keys are the same. See [`windows/README.md`](windows/README.md) to build it from source.
+
 ## Using it
 
 | Action | How |
@@ -112,10 +141,13 @@ Fix it once:
 
 | Key | Tool / action |
 | --- | --- |
-| V · R · O · A · H · T · B · E | Select · Rectangle · Circle · Arrow · **H**ighlighter · Text · Obfuscate (**B**lur) · **E**dit Text |
-| Shift while highlighting | Straight highlighter line |
+| V · R · O · A · H · T · N · B · E | Select · Rectangle · Circle · Arrow · **H**ighlighter · Text · **N**umber · Obfuscate (**B**lur) · **E**dit Text |
+| H again | Switch the highlighter between Pen and Box |
+| Shift while highlighting | Straight highlighter line (Pen) or a square (Box) |
+| Number tool | Click to drop the next number · drag right after clicking to position it · click a badge to move it |
 | Shift while drawing | Square / circle / 45° arrow |
 | Double-click text | Edit it (Return finishes, Shift-Return adds a line) |
+| Drag a corner of selected text or a badge | Resize it (text scales its font size) |
 | Edit Text tool | Click a word to change it · drag across words to change several · Delete the text to erase it |
 | ⌫ | Delete selected annotation |
 | Arrow keys (+ Shift) | Nudge selection 1 pt (10 pt) |
@@ -125,6 +157,8 @@ Fix it once:
 | Esc | Deselect, then back to the library (or close a separate editor window) |
 
 ## Build from source
+
+The Windows app lives in [`windows/`](windows/) — see [`windows/README.md`](windows/README.md). For the Mac app:
 
 Requires Xcode 16 or newer (Swift 5.10+).
 
@@ -152,19 +186,31 @@ EASYSCREEN_SNAPSHOT_DIR=/tmp/easyscreen-shots swift test --filter SnapshotRender
 
 ## Releases (CI)
 
-[`.github/workflows/build.yml`](.github/workflows/build.yml) runs on every push and pull request on a GitHub Apple Silicon runner:
-it runs the tests, builds the arm64 app, packages the DMG and uploads it as a build artifact.
+[`.github/workflows/build.yml`](.github/workflows/build.yml) runs on every push and pull request. It tests and builds
+the Mac app on a GitHub Apple Silicon runner (arm64 DMG) and the Windows app on a Windows runner (x64 and ARM64
+installers and portable zips, plus a headless self-test that renders the editor to PNGs), and uploads them as build artifacts.
 
-Pushing a tag like `v1.2.0` additionally publishes a GitHub Release with the DMG and its SHA-256:
+**Every push to `main` is released automatically.** The workflow works out the next version from the commits since the
+last tag ([`scripts/next-version.sh`](scripts/next-version.sh)), creates the `vX.Y.Z` tag, and publishes a GitHub Release
+with the DMG, the Windows installers and zips, and their SHA-256 checksums:
+
+| Commit messages since the last release | Next version |
+| --- | --- |
+| any says `BREAKING CHANGE` or `[major]` | 1.2.0 → **2.0.0** |
+| any subject starts with *Add*, *Feat* or *New*, or says `[minor]` | 1.2.0 → **1.3.0** |
+| anything else | 1.2.0 → **1.2.1** |
+
+Put `[skip release]` in a commit message to push to `main` without releasing. To release by hand instead, run the
+workflow from the Actions tab (choose the bump), or push a tag yourself — that exact version is built and released:
 
 ```bash
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.4.0
+git push origin v1.4.0
 ```
 
 ### Signing
 
-Tagged releases must be signed (the workflow fails otherwise), because a stable signature is what lets macOS remember
+Mac releases must be signed (the workflow fails otherwise), because a stable signature is what lets macOS remember
 Screen Recording permission across updates. This repository signs with a long-lived **self-signed** certificate:
 
 | Secret | Value |
