@@ -1,7 +1,7 @@
 import AppKit
 
 enum EditorTool: String, CaseIterable, Identifiable {
-    case select, rectangle, ellipse, arrow, highlighter, text, obfuscate, editText
+    case select, rectangle, ellipse, arrow, highlighter, text, step, obfuscate, editText
 
     var id: String { rawValue }
 
@@ -13,6 +13,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .arrow: return "Arrow"
         case .highlighter: return "Highlighter"
         case .text: return "Text"
+        case .step: return "Number"
         case .obfuscate: return "Obfuscate"
         case .editText: return "Edit Text"
         }
@@ -26,6 +27,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .arrow: return "arrow.up.right"
         case .highlighter: return "highlighter"
         case .text: return "textformat"
+        case .step: return "1.circle"
         case .obfuscate: return "squareshape.split.3x3"
         case .editText: return "character.cursor.ibeam"
         }
@@ -39,9 +41,108 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .arrow: return "a"
         case .highlighter: return "h"
         case .text: return "t"
+        case .step: return "n"
         case .obfuscate: return "b"
         case .editText: return "e"
         }
+    }
+}
+
+/// How the highlighter draws: a freehand marker stroke, or a filled box.
+enum HighlighterMode: String, CaseIterable, Identifiable {
+    case pen, box
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .pen: return "Pen"
+        case .box: return "Box"
+        }
+    }
+}
+
+/// A numbered badge ("step 1, step 2, …") placed with the Number tool. The
+/// annotation's color is the badge fill.
+struct StepMarker: Equatable {
+    var center: CGPoint
+    var number: Int
+    /// Badge diameter in image points.
+    var size: CGFloat
+    var fontName: String = AnnotationFont.system
+
+    static let sizeRange: ClosedRange<CGFloat> = 16...120
+    static let defaultSize: CGFloat = 32
+}
+
+/// Font families offered for text and number badges. The first four are
+/// variants of the system font; anything else is an installed family name.
+enum AnnotationFont {
+    static let system = "System"
+    static let rounded = "Rounded"
+    static let serif = "Serif"
+    static let monospaced = "Monospaced"
+
+    static let systemVariants = [system, rounded, serif, monospaced]
+    /// Common families shown before the full list.
+    static let featured = ["Helvetica Neue", "Avenir Next", "Futura", "Georgia", "Times New Roman", "Gill Sans",
+                           "American Typewriter", "Menlo", "Marker Felt", "Chalkboard SE", "Noteworthy"]
+
+    /// Featured families that are actually installed.
+    static var availableFeatured: [String] {
+        let installed = Set(NSFontManager.shared.availableFontFamilies)
+        return featured.filter(installed.contains)
+    }
+
+    static var allFamilies: [String] {
+        NSFontManager.shared.availableFontFamilies.filter { !$0.hasPrefix(".") }.sorted()
+    }
+
+    static func font(name: String, size: CGFloat, bold: Bool, italic: Bool = false) -> NSFont {
+        let base: NSFont
+        switch name {
+        case system, rounded, serif, monospaced:
+            let font = NSFont.systemFont(ofSize: size, weight: bold ? .bold : .regular)
+            let design: NSFontDescriptor.SystemDesign
+            switch name {
+            case rounded: design = .rounded
+            case serif: design = .serif
+            case monospaced: design = .monospaced
+            default: design = .default
+            }
+            if design != .default, let descriptor = font.fontDescriptor.withDesign(design),
+               let designed = NSFont(descriptor: descriptor, size: size) {
+                base = designed
+            } else {
+                base = font
+            }
+        default:
+            let manager = NSFontManager.shared
+            if let family = manager.font(withFamily: name, traits: bold ? .boldFontMask : [], weight: bold ? 9 : 5, size: size) {
+                // Families without a bold face come back regular; ask for the trait explicitly.
+                base = bold ? manager.convert(family, toHaveTrait: .boldFontMask) : family
+            } else {
+                base = NSFont.systemFont(ofSize: size, weight: bold ? .bold : .regular)
+            }
+        }
+        guard italic else { return base }
+        let italicFont = NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask)
+        // Families without an italic face keep the upright one; text drawing
+        // slants it instead (see `obliqueness(for:italic:)`).
+        return italicFont.fontDescriptor.symbolicTraits.contains(.italic) ? italicFont : base
+    }
+
+    /// Slant to apply when italic was asked for but the font has no italic face.
+    static func obliqueness(for font: NSFont, italic: Bool) -> CGFloat? {
+        guard italic, !font.fontDescriptor.symbolicTraits.contains(.italic) else { return nil }
+        return 0.2
+    }
+
+    /// Name for the toolbar, shortened with an ellipsis past `maxLength`.
+    static func displayName(_ name: String, maxLength: Int = .max) -> String {
+        let display = name == system ? "System Font" : name
+        guard display.count > maxLength, maxLength > 1 else { return display }
+        return String(display.prefix(maxLength - 1)) + "…"
     }
 }
 
@@ -56,6 +157,8 @@ struct Annotation: Identifiable, Equatable {
         var hasBackground: Bool
         var backgroundColor: NSColor
         var isBold: Bool = true
+        var isItalic: Bool = false
+        var fontName: String = AnnotationFont.system
         /// Set when this text replaces text that is already in the screenshot:
         /// that region is covered with `backgroundColor` and the new text is
         /// drawn on top. Moving the text leaves the cover where it is.
@@ -70,6 +173,10 @@ struct Annotation: Identifiable, Equatable {
         case obfuscate(Obfuscation)
         /// Freehand highlighter stroke; `lineWidth` is the marker width.
         case highlight([CGPoint])
+        /// Highlighter box: a filled rectangle tinted like the marker.
+        case highlightRect(CGRect)
+        /// Numbered badge.
+        case step(StepMarker)
     }
 
     let id: UUID
@@ -89,9 +196,36 @@ struct Annotation: Identifiable, Equatable {
         return false
     }
 
+    /// Either kind of highlighter mark (they share the highlighter's style).
     var isHighlight: Bool {
+        switch kind {
+        case .highlight, .highlightRect: return true
+        default: return false
+        }
+    }
+
+    var isPenHighlight: Bool {
         if case .highlight = kind { return true }
         return false
+    }
+
+    var stepMarker: StepMarker? {
+        if case .step(let marker) = kind { return marker }
+        return nil
+    }
+
+    /// What this is called in the style bar ("Selected arrow").
+    var kindName: String {
+        switch kind {
+        case .rectangle: return "rectangle"
+        case .ellipse: return "circle"
+        case .arrow: return "arrow"
+        case .text(let box): return box.replacing != nil ? "text edit" : "text"
+        case .obfuscate: return "obfuscation"
+        case .highlight: return "highlight"
+        case .highlightRect: return "highlight box"
+        case .step: return "number"
+        }
     }
 
     var textBox: TextBox? {
@@ -116,6 +250,10 @@ struct Annotation: Identifiable, Equatable {
             guard let first = points.first else { return .zero }
             return points.dropFirst().reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
                 .insetBy(dx: -lineWidth / 2, dy: -lineWidth / 2)
+        case .highlightRect(let r):
+            return r.standardized
+        case .step(let marker):
+            return AnnotationRenderer.stepFrame(for: marker)
         }
     }
 
@@ -134,6 +272,11 @@ struct Annotation: Identifiable, Equatable {
             copy.kind = .obfuscate(o)
         case .highlight(let points):
             copy.kind = .highlight(points.map { CGPoint(x: $0.x + dx, y: $0.y + dy) })
+        case .highlightRect(let r):
+            copy.kind = .highlightRect(r.offsetBy(dx: dx, dy: dy))
+        case .step(var marker):
+            marker.center = CGPoint(x: marker.center.x + dx, y: marker.center.y + dy)
+            copy.kind = .step(marker)
         }
         return copy
     }
@@ -157,6 +300,14 @@ struct Annotation: Identifiable, Equatable {
             return Self.rectangleHit(raw.standardized, p, reach: reach, includeInterior: includeInterior)
         case .obfuscate(let o):
             return Self.rectangleHit(o.rect.standardized, p, reach: reach, includeInterior: includeInterior)
+        case .highlightRect(let raw):
+            return Self.rectangleHit(raw.standardized, p, reach: tolerance, includeInterior: includeInterior)
+        case .step(let marker):
+            let frame = AnnotationRenderer.stepFrame(for: marker)
+            let radius = frame.height / 2
+            // Distance to the pill's centre line.
+            let a = CGPoint(x: frame.minX + radius, y: frame.midY), b = CGPoint(x: frame.maxX - radius, y: frame.midY)
+            return Geometry.distance(from: p, toSegment: a, b) <= radius + tolerance
         case .ellipse(let raw):
             let r = raw.standardized
             let rx = max(r.width / 2, 0.5), ry = max(r.height / 2, 0.5)
@@ -211,6 +362,10 @@ enum AnnotationRenderer {
         .systemFont(ofSize: size, weight: bold ? .bold : .regular)
     }
 
+    static func font(for box: Annotation.TextBox) -> NSFont {
+        AnnotationFont.font(name: box.fontName, size: box.fontSize, bold: box.isBold, italic: box.isItalic)
+    }
+
     static func textPadding(fontSize: CGFloat) -> CGSize {
         CGSize(width: (fontSize * 0.4).rounded(), height: (fontSize * 0.2).rounded())
     }
@@ -227,13 +382,20 @@ enum AnnotationRenderer {
         [.font: font(size: fontSize, bold: bold), .foregroundColor: color]
     }
 
+    static func textAttributes(for box: Annotation.TextBox, color: NSColor) -> [NSAttributedString.Key: Any] {
+        let font = font(for: box)
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        if let slant = AnnotationFont.obliqueness(for: font, italic: box.isItalic) { attributes[.obliqueness] = slant }
+        return attributes
+    }
+
     /// Size of the text itself (without padding). Empty strings still get one
     /// line's height so the caret has somewhere to live.
     static func textSize(for box: Annotation.TextBox) -> CGSize {
         let measured = box.string.isEmpty ? "W" : box.string
         // A trailing newline doesn't count towards the bounding rect; pad it.
         let string = measured.hasSuffix("\n") ? measured + " " : measured
-        let attributed = NSAttributedString(string: string, attributes: textAttributes(fontSize: box.fontSize, color: .black, bold: box.isBold))
+        let attributed = NSAttributedString(string: string, attributes: textAttributes(for: box, color: .black))
         let rect = attributed.boundingRect(with: CGSize(width: 100_000, height: 100_000),
                                            options: [.usesLineFragmentOrigin, .usesFontLeading])
         let width = box.string.isEmpty ? box.fontSize * 0.5 : ceil(rect.width)
@@ -289,7 +451,72 @@ enum AnnotationRenderer {
 
         case .highlight(let points):
             drawHighlight(points, width: annotation.lineWidth, color: annotation.color)
+
+        case .highlightRect(let r):
+            drawHighlightRect(r.standardized, color: annotation.color)
+
+        case .step(let marker):
+            drawStep(marker, color: annotation.color)
         }
+    }
+
+    /// The badge outline: a circle, widened into a pill for long numbers.
+    static func stepFrame(for marker: StepMarker) -> CGRect {
+        let size = marker.size
+        let textWidth = (String(marker.number) as NSString).size(withAttributes: [.font: stepFont(for: marker)]).width
+        let width = max(size, ceil(textWidth + size * 0.5))
+        return CGRect(x: marker.center.x - width / 2, y: marker.center.y - size / 2, width: width, height: size)
+    }
+
+    static func stepFont(for marker: StepMarker) -> NSFont {
+        AnnotationFont.font(name: marker.fontName, size: marker.size * 0.56, bold: true)
+    }
+
+    /// Number color on a badge: white on dark fills, near-black on light ones.
+    static func stepTextColor(on fill: NSColor) -> NSColor {
+        fill.perceivedBrightness > 0.72 ? NSColor(white: 0.1, alpha: 1) : .white
+    }
+
+    static func drawStep(_ marker: StepMarker, color: NSColor) {
+        let frame = stepFrame(for: marker)
+        let radius = frame.height / 2
+        let ring = max(1.5, marker.size * 0.07)
+        let badge = NSBezierPath(roundedRect: frame, xRadius: radius, yRadius: radius)
+
+        NSGraphicsContext.saveGraphicsState()
+        shapeShadow().set()
+        color.withAlphaComponent(1).setFill()
+        badge.fill()
+        NSGraphicsContext.restoreGraphicsState()
+
+        // A contrasting ring keeps the badge visible on any background.
+        let inset = frame.insetBy(dx: ring / 2, dy: ring / 2)
+        let ringPath = NSBezierPath(roundedRect: inset, xRadius: inset.height / 2, yRadius: inset.height / 2)
+        ringPath.lineWidth = ring
+        (color.perceivedBrightness > 0.72 ? NSColor(white: 0.15, alpha: 0.85) : NSColor(white: 1, alpha: 0.95)).setStroke()
+        ringPath.stroke()
+
+        let font = stepFont(for: marker)
+        let string = NSAttributedString(string: String(marker.number),
+                                        attributes: [.font: font, .foregroundColor: stepTextColor(on: color)])
+        let size = string.size()
+        // Centre the digits optically: baseline at middle + half the cap height.
+        let baseline = frame.midY + font.capHeight / 2
+        string.draw(with: CGRect(x: frame.midX - size.width / 2, y: baseline, width: size.width, height: 0),
+                    options: [])
+    }
+
+    /// A highlighter box: the color multiplied into the screenshot, so text
+    /// underneath stays readable.
+    static func drawHighlightRect(_ rect: CGRect, color: NSColor) {
+        guard let ctx = NSGraphicsContext.current?.cgContext, rect.width > 0, rect.height > 0 else { return }
+        ctx.saveGState()
+        ctx.setBlendMode(.multiply)
+        ctx.setFillColor(color.withAlphaComponent(min(color.alphaComponent, 0.9)).cgColor)
+        let radius = min(2, rect.width / 2, rect.height / 2)
+        ctx.addPath(CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+        ctx.fillPath()
+        ctx.restoreGState()
     }
 
     /// A smoothed curve through the recorded points.
@@ -400,14 +627,13 @@ enum AnnotationRenderer {
             // Without a label, a contrasting outline keeps text legible on
             // any background. Stroke first, then fill on top, so only the
             // outer half of the stroke shows.
-            var outline = textAttributes(fontSize: box.fontSize, color: color, bold: box.isBold)
+            var outline = textAttributes(for: box, color: color)
             outline[.strokeColor] = outlineColor(for: color)
             outline[.strokeWidth] = 16 // percent of the font size
             NSAttributedString(string: box.string, attributes: outline).draw(with: textRect, options: options)
         }
 
-        let attributed = NSAttributedString(string: box.string,
-                                            attributes: textAttributes(fontSize: box.fontSize, color: color, bold: box.isBold))
+        let attributed = NSAttributedString(string: box.string, attributes: textAttributes(for: box, color: color))
         attributed.draw(with: textRect, options: options)
     }
 

@@ -38,6 +38,17 @@ final class EditorModel: ObservableObject {
         didSet { styleChanged(.textBackgroundColor) }
     }
     @Published var textBold: Bool { didSet { styleChanged(.textBold) } }
+    @Published var textItalic: Bool { didSet { styleChanged(.textItalic) } }
+    /// Font family for text and number badges (see `AnnotationFont`).
+    @Published var fontName: String { didSet { styleChanged(.fontName) } }
+    /// Diameter of new number badges.
+    @Published var stepSize: CGFloat { didSet { styleChanged(.stepSize) } }
+    @Published var highlighterMode: HighlighterMode {
+        didSet { preferences.editorHighlighterMode = highlighterMode }
+    }
+    /// Set from the style bar to make the next badge use this number instead
+    /// of continuing from the highest one.
+    @Published var stepNumberOverride: Int?
     @Published var highlighterColor: NSColor { didSet { styleChanged(.highlighterColor) } }
     @Published var highlighterWidth: CGFloat { didSet { styleChanged(.highlighterWidth) } }
     @Published var obfuscationStyle: ObfuscationStyle { didSet { styleChanged(.obfuscationStyle) } }
@@ -75,6 +86,10 @@ final class EditorModel: ObservableObject {
         self.textBackground = preferences.editorTextBackground
         self.textBackgroundColor = preferences.editorTextBackgroundColor
         self.textBold = preferences.editorTextBold
+        self.textItalic = preferences.editorTextItalic
+        self.fontName = preferences.editorFontName
+        self.stepSize = CGFloat(preferences.editorStepSize)
+        self.highlighterMode = preferences.editorHighlighterMode
         self.highlighterColor = preferences.editorHighlighterColor
         self.highlighterWidth = CGFloat(preferences.editorHighlighterWidth)
         self.annotations = annotations
@@ -98,6 +113,50 @@ final class EditorModel: ObservableObject {
     var editsHighlighterStyle: Bool {
         if let selected { return selected.isHighlight }
         return tool == .highlighter
+    }
+
+    /// Number badge controls: a badge is selected, or the Number tool is active.
+    var showsStepControls: Bool {
+        if let selected { return selected.stepMarker != nil }
+        return tool == .step
+    }
+
+    /// The Pen / Box switch is shown while the highlighter is the tool (also
+    /// right after drawing a box, which stays selected for adjusting).
+    var showsHighlighterModePicker: Bool {
+        tool == .highlighter && (selected == nil || selected?.isHighlight == true)
+    }
+
+    /// Line thickness / marker width applies to shapes and pen strokes, not
+    /// to highlight boxes.
+    var showsLineWidthControl: Bool {
+        if let selected {
+            switch selected.kind {
+            case .rectangle, .ellipse, .arrow, .highlight: return true
+            default: return false
+            }
+        }
+        switch tool {
+        case .select, .rectangle, .ellipse, .arrow: return true
+        case .highlighter: return highlighterMode == .pen
+        default: return false
+        }
+    }
+
+    /// Heading of the style bar: what the controls are editing right now.
+    var styleBarTitle: String {
+        if let selected { return "Selected \(selected.kindName)" }
+        switch tool {
+        case .select: return "Select"
+        case .rectangle: return "New rectangle"
+        case .ellipse: return "New circle"
+        case .arrow: return "New arrow"
+        case .highlighter: return highlighterMode == .box ? "New highlight box" : "New highlight"
+        case .text: return "New text"
+        case .step: return "New number"
+        case .obfuscate: return "New obfuscation"
+        case .editText: return "Edit text"
+        }
     }
 
     var activeColor: NSColor {
@@ -232,9 +291,10 @@ final class EditorModel: ObservableObject {
     // MARK: Style
 
     private enum StyleProperty: String {
-        case color, lineWidth, fontSize, textBackground, textBackgroundColor, textBold
+        case color, lineWidth, fontSize, textBackground, textBackgroundColor, textBold, textItalic, fontName
         case highlighterColor, highlighterWidth
         case obfuscationStyle, obfuscationStrength
+        case stepSize
     }
 
     private func styleChanged(_ property: StyleProperty) {
@@ -246,24 +306,34 @@ final class EditorModel: ObservableObject {
         switch property {
         case .color:
             switch selected.kind {
-            case .obfuscate, .highlight: return
+            case .obfuscate, .highlight, .highlightRect: return
             default: updated.color = color
             }
         case .lineWidth:
             switch selected.kind {
-            case .text, .obfuscate, .highlight: return
-            default: updated.lineWidth = lineWidth
+            case .rectangle, .ellipse, .arrow: updated.lineWidth = lineWidth
+            default: return
             }
         case .highlighterColor:
             guard selected.isHighlight else { return }
             updated.color = highlighterColor
         case .highlighterWidth:
-            guard selected.isHighlight else { return }
+            guard selected.isPenHighlight else { return }
             updated.lineWidth = highlighterWidth
-        case .fontSize, .textBackground, .textBackgroundColor, .textBold:
+        case .stepSize:
+            guard var marker = selected.stepMarker else { return }
+            marker.size = stepSize
+            updated.kind = .step(marker)
+        case .fontName where selected.stepMarker != nil:
+            guard var marker = selected.stepMarker else { return }
+            marker.fontName = fontName
+            updated.kind = .step(marker)
+        case .fontSize, .textBackground, .textBackgroundColor, .textBold, .textItalic, .fontName:
             guard var box = selected.textBox else { return }
             box.fontSize = fontSize
             box.isBold = textBold
+            box.isItalic = textItalic
+            box.fontName = fontName
             box.backgroundColor = textBackgroundColor
             // Replacement text always keeps its cover; only labels toggle.
             if box.replacing == nil { box.hasBackground = textBackground }
@@ -274,13 +344,18 @@ final class EditorModel: ObservableObject {
             o.strength = obfuscationStrength
             updated.kind = .obfuscate(o)
         }
-        guard updated != selected, let index = annotations.firstIndex(where: { $0.id == selected.id }) else { return }
+        replaceSelected(with: updated, coalescing: property.rawValue)
+    }
 
-        // Slider drags produce many changes; fold them into one undo step.
+    /// Swaps in a restyled copy of the selected annotation. Repeated changes
+    /// of the same property (slider drags) fold into one undo step.
+    private func replaceSelected(with updated: Annotation, coalescing property: String) {
+        guard let selected, updated != selected, let index = annotations.firstIndex(where: { $0.id == selected.id })
+        else { return }
         let before = annotations
         annotations[index] = updated
         let now = Date()
-        let key = "\(property.rawValue)-\(selected.id)"
+        let key = "\(property)-\(selected.id)"
         let coalescing = coalesceKey == key && now.timeIntervalSince(coalesceDate) < 1.5
         if !coalescing {
             pushUndo(before)
@@ -298,10 +373,19 @@ final class EditorModel: ObservableObject {
         preferences.editorTextBackground = textBackground
         preferences.editorTextBackgroundColor = textBackgroundColor
         preferences.editorTextBold = textBold
+        preferences.editorTextItalic = textItalic
+        preferences.editorFontName = fontName
+        preferences.editorStepSize = Double(stepSize)
         preferences.editorHighlighterColor = highlighterColor
         preferences.editorHighlighterWidth = Double(highlighterWidth)
         preferences.editorObfuscationStyle = obfuscationStyle
         preferences.editorObfuscationStrength = Double(obfuscationStrength)
+    }
+
+    /// Re-reads the selection's style after it changed on the canvas (for
+    /// example a text box resized by its handles).
+    func refreshStyleFromSelection() {
+        syncStyleFromSelection()
     }
 
     /// Mirrors the selected annotation's style in the toolbar.
@@ -313,11 +397,17 @@ final class EditorModel: ObservableObject {
             color = selected.color
             fontSize = box.fontSize
             textBold = box.isBold
+            textItalic = box.isItalic
+            fontName = box.fontName
             if box.replacing == nil { textBackground = box.hasBackground }
             textBackgroundColor = box.backgroundColor
+        } else if let marker = selected.stepMarker {
+            color = selected.color
+            stepSize = marker.size
+            fontName = marker.fontName
         } else if selected.isHighlight {
             highlighterColor = selected.color
-            highlighterWidth = selected.lineWidth
+            if selected.isPenHighlight { highlighterWidth = selected.lineWidth }
         } else if case .obfuscate(let o) = selected.kind {
             obfuscationStyle = o.style
             obfuscationStrength = o.strength
@@ -342,9 +432,66 @@ final class EditorModel: ObservableObject {
                    color: color, lineWidth: 0)
     }
 
+    func makeHighlightRect(at origin: CGPoint) -> Annotation {
+        Annotation(kind: .highlightRect(CGRect(origin: origin, size: .zero)), color: highlighterColor, lineWidth: 0)
+    }
+
     func makeTextBox(at origin: CGPoint) -> Annotation.TextBox {
         Annotation.TextBox(origin: origin, string: "", fontSize: fontSize, hasBackground: textBackground,
-                           backgroundColor: textBackgroundColor, isBold: textBold)
+                           backgroundColor: textBackgroundColor, isBold: textBold, isItalic: textItalic,
+                           fontName: fontName)
+    }
+
+    // MARK: Number badges
+
+    private var highestStepNumber: Int {
+        annotations.compactMap { $0.stepMarker?.number }.max() ?? 0
+    }
+
+    /// The number the next click with the Number tool places.
+    var nextStepNumber: Int {
+        stepNumberOverride ?? highestStepNumber + 1
+    }
+
+    /// A badge with the next number; numbering then continues from there.
+    func makeStep(at center: CGPoint) -> Annotation {
+        let marker = StepMarker(center: center, number: nextStepNumber, size: stepSize, fontName: fontName)
+        stepNumberOverride = nil
+        return Annotation(kind: .step(marker), color: color, lineWidth: 0)
+    }
+
+    func setNextStepNumber(_ number: Int) {
+        let clamped = max(1, min(number, 999))
+        stepNumberOverride = clamped == highestStepNumber + 1 ? nil : clamped
+    }
+
+    /// Changes the selected badge's number (one undo step per burst of clicks).
+    func setSelectedStepNumber(_ number: Int) {
+        guard let selected, var marker = selected.stepMarker else { return }
+        marker.number = max(1, min(number, 999))
+        var updated = selected
+        updated.kind = .step(marker)
+        replaceSelected(with: updated, coalescing: "stepNumber")
+    }
+
+    var stepCount: Int {
+        annotations.filter { $0.stepMarker != nil }.count
+    }
+
+    /// Numbers every badge 1…n in the order they were placed.
+    func renumberSteps() {
+        let before = annotations
+        var number = 0
+        annotations = annotations.map { annotation in
+            guard var marker = annotation.stepMarker else { return annotation }
+            number += 1
+            marker.number = number
+            var copy = annotation
+            copy.kind = .step(marker)
+            return copy
+        }
+        stepNumberOverride = nil
+        pushUndo(before)
     }
 
     // MARK: Rendering

@@ -75,6 +75,12 @@ final class Preferences: ObservableObject {
         didSet { defaults.set(editorHighlighterWidth, forKey: Keys.editorHighlighterWidth) }
     }
     @Published var editorTextBold: Bool { didSet { defaults.set(editorTextBold, forKey: Keys.editorTextBold) } }
+    @Published var editorTextItalic: Bool { didSet { defaults.set(editorTextItalic, forKey: Keys.editorTextItalic) } }
+    @Published var editorFontName: String { didSet { defaults.set(editorFontName, forKey: Keys.editorFontName) } }
+    @Published var editorStepSize: Double { didSet { defaults.set(editorStepSize, forKey: Keys.editorStepSize) } }
+    @Published var editorHighlighterMode: HighlighterMode {
+        didSet { defaults.set(editorHighlighterMode.rawValue, forKey: Keys.editorHighlighterMode) }
+    }
     @Published var editorObfuscationStyle: ObfuscationStyle {
         didSet { defaults.set(editorObfuscationStyle.rawValue, forKey: Keys.editorObfuscationStyle) }
     }
@@ -128,6 +134,10 @@ final class Preferences: ObservableObject {
             Keys.editorFontSize: 24.0,
             Keys.editorTextBackground: true,
             Keys.editorTextBold: true,
+            Keys.editorTextItalic: false,
+            Keys.editorFontName: AnnotationFont.system,
+            Keys.editorStepSize: Double(StepMarker.defaultSize),
+            Keys.editorHighlighterMode: HighlighterMode.pen.rawValue,
             Keys.editorHighlighterColor: "#FFCC00FF",
             Keys.editorHighlighterWidth: 18.0,
             Keys.editorObfuscationStyle: ObfuscationStyle.pixelate.rawValue,
@@ -152,6 +162,11 @@ final class Preferences: ObservableObject {
         editorFontSize = defaults.double(forKey: Keys.editorFontSize)
         editorTextBackground = defaults.bool(forKey: Keys.editorTextBackground)
         editorTextBold = defaults.bool(forKey: Keys.editorTextBold)
+        editorTextItalic = defaults.bool(forKey: Keys.editorTextItalic)
+        editorFontName = defaults.string(forKey: Keys.editorFontName) ?? AnnotationFont.system
+        editorStepSize = min(max(defaults.double(forKey: Keys.editorStepSize), Double(StepMarker.sizeRange.lowerBound)),
+                             Double(StepMarker.sizeRange.upperBound))
+        editorHighlighterMode = HighlighterMode(rawValue: defaults.string(forKey: Keys.editorHighlighterMode) ?? "") ?? .pen
         editorHighlighterColor = NSColor(hexString: defaults.string(forKey: Keys.editorHighlighterColor) ?? "") ?? .systemYellow
         editorHighlighterWidth = defaults.double(forKey: Keys.editorHighlighterWidth)
         editorObfuscationStyle = ObfuscationStyle(rawValue: defaults.string(forKey: Keys.editorObfuscationStyle) ?? "")
@@ -240,6 +255,10 @@ final class Preferences: ObservableObject {
         static let editorFontSize = "editor.fontSize"
         static let editorTextBackground = "editor.textBackground"
         static let editorTextBold = "editor.textBold"
+        static let editorTextItalic = "editor.textItalic"
+        static let editorFontName = "editor.fontName"
+        static let editorStepSize = "editor.stepSize"
+        static let editorHighlighterMode = "editor.highlighterMode"
         static let editorHighlighterColor = "editor.highlighterColor"
         static let editorHighlighterWidth = "editor.highlighterWidth"
         static let editorObfuscationStyle = "editor.obfuscationStyle"

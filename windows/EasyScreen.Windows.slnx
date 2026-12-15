@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/EasyScreen.Core/EasyScreen.Core.csproj" />
+    <Project Path="src/EasyScreen/EasyScreen.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/EasyScreen.Core.Tests/EasyScreen.Core.Tests.csproj" />
+  </Folder>
+</Solution>

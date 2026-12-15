@@ -188,7 +188,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
     private func drawSelectionDecorations(for annotation: Annotation) {
         switch annotation.kind {
-        case .text, .ellipse, .obfuscate, .highlight:
+        case .text, .ellipse, .obfuscate, .highlight, .highlightRect, .step:
             drawDashedOutline(annotation.bounds)
         default:
             break
@@ -211,9 +211,16 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return Self.cornerHandles(raw)
         case .obfuscate(let o):
             return Self.cornerHandles(o.rect)
+        case .highlightRect(let r):
+            return Self.cornerHandles(r)
         case .arrow(let a, let b):
             return [(.arrowStart, a), (.arrowEnd, b)]
-        case .text, .highlight:
+        case .text(let box):
+            // Dragging a corner scales the text.
+            return Self.cornerHandles(AnnotationRenderer.textFrame(for: box))
+        case .step(let marker):
+            return Self.cornerHandles(AnnotationRenderer.stepFrame(for: marker))
+        case .highlight:
             return []
         }
     }
@@ -291,12 +298,39 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 beginNewText(at: p)
             }
 
+        case .highlighter where model.highlighterMode == .box:
+            if let hit {
+                model.selectedID = hit.id
+                gesture = .moving(id: hit.id, last: p, editOnClick: false)
+            } else {
+                let annotation = model.makeHighlightRect(at: p)
+                model.add(annotation, recordUndo: false)
+                model.selectedID = annotation.id
+                gesture = .creating(id: annotation.id, start: p)
+            }
+
         case .highlighter:
             // Like a real pen: always starts a new stroke (use Select to move one).
             let annotation = model.makeHighlight(at: p)
             model.add(annotation, recordUndo: false)
             model.selectedID = nil
             gesture = .highlighting(id: annotation.id)
+
+        case .step:
+            // Only badges block a click here, so numbers can go anywhere
+            // (inside boxes, on top of text, …). Each click adds the next number.
+            let tolerance = 3 / magnification
+            if let badge = model.annotations.reversed().first(where: {
+                $0.stepMarker != nil && $0.hitTest(p, tolerance: tolerance, includeInterior: true)
+            }) {
+                model.selectedID = badge.id
+                gesture = .moving(id: badge.id, last: p, editOnClick: false)
+            } else {
+                let annotation = model.makeStep(at: p)
+                model.add(annotation, recordUndo: false)
+                model.selectedID = annotation.id
+                gesture = .creating(id: annotation.id, start: p)
+            }
 
         case .editText:
             if let hit {
@@ -369,6 +403,11 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 case .rectangle: annotation.kind = .rectangle(Geometry.rect(from: start, to: p, square: shift))
                 case .ellipse: annotation.kind = .ellipse(Geometry.rect(from: start, to: p, square: shift))
                 case .arrow: annotation.kind = .arrow(from: start, to: shift ? Geometry.snap45(from: start, to: p) : p)
+                case .highlightRect: annotation.kind = .highlightRect(Geometry.rect(from: start, to: p, square: shift))
+                case .step(var marker):
+                    // Drag after clicking to position the new badge.
+                    marker.center = p
+                    annotation.kind = .step(marker)
                 case .text, .highlight: break
                 }
             }
@@ -390,6 +429,16 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                     } else {
                         annotation.kind = .ellipse(rect)
                     }
+                case (.highlightRect(let raw), .corner(let index)):
+                    annotation.kind = .highlightRect(Self.resized(raw, corner: index, to: p, square: shift))
+                case (.step(var marker), .corner):
+                    // Corners resize the badge around its centre.
+                    let half = max(abs(p.x - marker.center.x), abs(p.y - marker.center.y))
+                    marker.size = min(max((half * 2).rounded(), StepMarker.sizeRange.lowerBound), StepMarker.sizeRange.upperBound)
+                    annotation.kind = .step(marker)
+                case (.text(var box), .corner(let index)):
+                    box = Self.scaled(box, corner: index, to: p)
+                    annotation.kind = .text(box)
                 case (.arrow(_, let b), .arrowStart):
                     annotation.kind = .arrow(from: shift ? Geometry.snap45(from: b, to: p) : p, to: b)
                 case (.arrow(let a, _), .arrowEnd):
@@ -399,6 +448,25 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
                 }
             }
         }
+    }
+
+    /// `box` with its font scaled so the dragged corner follows `p`; the
+    /// opposite corner of the text frame stays put.
+    private static func scaled(_ box: Annotation.TextBox, corner index: Int, to p: CGPoint) -> Annotation.TextBox {
+        let frame = AnnotationRenderer.textFrame(for: box)
+        let corners = [CGPoint(x: frame.minX, y: frame.minY), CGPoint(x: frame.maxX, y: frame.minY),
+                       CGPoint(x: frame.minX, y: frame.maxY), CGPoint(x: frame.maxX, y: frame.maxY)]
+        let anchor = corners[3 - index], dragged = corners[index]
+        // Project the pointer onto the frame's diagonal to get a uniform scale.
+        let dx = dragged.x - anchor.x, dy = dragged.y - anchor.y
+        let lengthSquared = max(dx * dx + dy * dy, 1)
+        let factor = ((p.x - anchor.x) * dx + (p.y - anchor.y) * dy) / lengthSquared
+        var scaled = box
+        scaled.fontSize = min(max((box.fontSize * factor).rounded(), 6), 200)
+        let size = AnnotationRenderer.textFrame(for: scaled).size
+        scaled.origin = CGPoint(x: index % 2 == 1 ? anchor.x : anchor.x - size.width,
+                                y: index >= 2 ? anchor.y : anchor.y - size.height)
+        return scaled
     }
 
     /// `raw` with the given corner dragged to `p` (the opposite corner stays put).
@@ -444,6 +512,8 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
 
         case .resizing:
             model.pushUndo(gestureStartAnnotations)
+            // Text and badge sizes changed on the canvas; mirror them in the style bar.
+            model.refreshStyleFromSelection()
         }
     }
 
@@ -460,6 +530,10 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         case .highlight(let points):
             guard let first = points.first else { return true }
             return points.allSatisfy { hypot($0.x - first.x, $0.y - first.y) < 2 }
+        case .highlightRect(let r):
+            return r.width < 3 || r.height < 3
+        case .step:
+            return false
         }
     }
 
@@ -487,6 +561,10 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
         let modifiers = event.modifierFlags.intersection([.command, .control, .option])
         if modifiers.isEmpty, let char = event.charactersIgnoringModifiers?.lowercased().first,
            let tool = EditorTool.allCases.first(where: { $0.shortcut == char }) {
+            if tool == .highlighter, model.tool == .highlighter {
+                // H again switches between the pen and the box.
+                model.highlighterMode = model.highlighterMode == .pen ? .box : .pen
+            }
             model.tool = tool
             window?.invalidateCursorRects(for: self)
             return
@@ -559,7 +637,7 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
     // MARK: Text editing
 
     private func beginNewText(at p: CGPoint) {
-        let font = AnnotationRenderer.font(size: model.fontSize, bold: model.textBold)
+        let font = AnnotationFont.font(name: model.fontName, size: model.fontSize, bold: model.textBold, italic: model.textItalic)
         let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
         let pad = AnnotationRenderer.textPadding(fontSize: model.fontSize)
         let origin = CGPoint(x: p.x - pad.width, y: p.y - lineHeight / 2 - pad.height)
@@ -625,12 +703,13 @@ final class EditorCanvasView: NSView, NSTextViewDelegate, NSMenuItemValidation {
             return
         }
 
-        let style = "\(annotation.color.hexString)|\(box.fontSize)|\(box.hasBackground)|\(box.backgroundColor.hexString)|\(box.isBold)"
+        let style = "\(annotation.color.hexString)|\(box.fontSize)|\(box.hasBackground)|\(box.backgroundColor.hexString)|"
+            + "\(box.isBold)|\(box.isItalic)|\(box.fontName)"
         if style != appliedTextStyle {
             appliedTextStyle = style
-            let attributes = AnnotationRenderer.textAttributes(fontSize: box.fontSize, color: annotation.color, bold: box.isBold)
+            let attributes = AnnotationRenderer.textAttributes(for: box, color: annotation.color)
             let pad = AnnotationRenderer.textPadding(fontSize: box.fontSize)
-            tv.font = AnnotationRenderer.font(size: box.fontSize, bold: box.isBold)
+            tv.font = AnnotationRenderer.font(for: box)
             tv.textColor = annotation.color
             tv.insertionPointColor = annotation.color
             tv.typingAttributes = attributes

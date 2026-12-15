@@ -20,7 +20,7 @@ final class EditorViewController: NSViewController, NSMenuItemValidation {
     /// Called when the title (file name / size) changes.
     var onTitleChange: (() -> Void)?
 
-    static let toolbarHeight: CGFloat = 50
+    static let toolbarHeight: CGFloat = EditorToolbar.height
 
     init(item: ScreenshotItem, capture: CapturedImage, annotations: [Annotation], showLibrary: (() -> Void)?) {
         self.itemID = item.id

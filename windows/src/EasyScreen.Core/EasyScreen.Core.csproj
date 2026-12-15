@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Platform-independent logic: annotation model, geometry, editor state,
+       persistence and settings. Builds and is tested on any OS. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>EasyScreen.Core</RootNamespace>
+    <AssemblyName>EasyScreen.Core</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="EasyScreen.Core.Tests" />
+  </ItemGroup>
+</Project>
